@@ -67,7 +67,8 @@ Key ideas:
 - **Physics on the rendered mesh.** Level-0 nodes return their height grid. The truck samples the same triangles that are drawn, plus the road profile for the paved surface and bridge decks.
 - **Truck.** Raycast suspension (damper speed capped, so steps jolt but do not launch), Pacejka-style lateral grip with a gentle fall-off past the peak (slides stay slides), friction circle, traction control, handbrake, AWD 40/60, 6-speed auto, power mode (Q: 2.3× torque), surface grip with separate forward and sideways grip (asphalt, dirt, sand, snow, grass). Arcade stability in `Vehicle.stabilize()`: a slide limiter (~22° body slip, ~66° on the handbrake), gentle yaw help toward the steering, roll damping, and tyre forces applied low so the truck does not tip in corners. Roads that meet at grade blend their heights.
 - **Vegetation LOD.** Level-0 nodes hold each plant type twice over the same instance buffers: full meshes (with shadows) within 90–260 m of the camera by quality, ~3.5× lighter mid meshes beyond. Levels 1–2 use far meshes; level 3+ has none.
-- **Atmosphere.** Physically-flavoured sky (sun, moon, stars, Milky Way haze, clouds), height fog with sun inscattering on every material, PMREM environment from the sky, weather states (clear, haze, cloudy, overcast, mist, dust storm), day/night with real sun position for the latitude.
+- **Atmosphere.** Sky and volumetric cumulus are ray-marched into a cubemap, one face per frame (`GL_CLOUDS`); the dome adds sun, moon and stars through the cloud transmittance, and the cube feeds the PMREM environment. Palette keyframes by sun height (`SKYK`: deep blue day, golden hour, furnace sunset, blood-red and violet dusk), weather by biome (`WODDS`: Pacific Northwest mist and rain, desert haze and dust, plains cumulus) with fog moods (`MOOD`: teal mist, amber haze), rain streaks, height fog with the sun glowing through it, day/night with real sun position for the latitude.
+- **Post.** The scene renders into a half-float target with MSAA; one pass does light shafts, radial speed blur, ACES, saturation/vibrance, S-curve, split toning, vignette and dither (`postMat`, values set in `updateAtmosphere`). Very low skips it. Speed also widens the FOV, pulls the camera back, shakes it and draws wind streaks.
 
 ## Controls
 
@@ -93,6 +94,6 @@ W A S D / arrows drive · Space handbrake · Q power mode · X get out / in (on 
 - Tunnels are driven over the top of the mountain (no terrain holes yet).
 - Bridges longer than 1.2 km are elevated over water but otherwise follow the DEM away from their ends.
 - Where some tiles failed to download, the baked map shows through with visible seams.
-- Dense forests reach ~1.5 M triangles on Medium (shadow pass included). On integrated GPUs use Low or Very low (no shadows, no MSAA). Resolution → Auto lowers the render scale (down to 60%) when the frame rate falls below ~42 fps.
+- Dense forests reach ~1.5 M triangles on Medium (shadow pass included). On integrated GPUs use Low or Very low (no shadows, no post pass, smallest cloud cubemap). Resolution → Auto lowers the render scale (down to 60%) when the frame rate falls below ~42 fps.
 
 See `CLAUDE.md` for the roadmap to full-resolution live data.

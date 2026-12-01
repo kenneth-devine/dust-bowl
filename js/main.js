@@ -19,19 +19,22 @@ const SET = Object.assign({ units: 'mph', qual: 1, time: 30, assist: 1, raid: 1,
 // near: L0 vegetation within this distance (m) of the camera uses full-detail meshes and casts shadows,
 // the rest of L0 uses the mid meshes. thin: share of small vegetation (shrubs, rocks, dead trees) kept.
 // clouds: sky noise octaves. Index 3 (Very low) is listed first in the menu; indices stay stable for saves.
+// post: HDR target + grading pass (msaa: its samples). cloudRes / cloudSteps: sky cubemap face size and
+// ray-march steps of the cloud shader (one face is redrawn per frame). shafts: light shafts in the post pass.
 const QUAL = [
-  { radius: 42000, lodk: 0.95, shadow: 1024, dpr: 1, veg: 0.6, near: 120, thin: 0.6, clouds: 4 },
-  { radius: 72000, lodk: 1.15, shadow: 2048, dpr: 1.5, veg: 1, near: 170, thin: 1, clouds: 5 },
-  { radius: 110000, lodk: 1.4, shadow: 4096, dpr: 2, veg: 1, near: 260, thin: 1, clouds: 5 },
-  { radius: 42000, lodk: 0.8, shadow: 0, dpr: 1, veg: 0.5, near: 90, thin: 0.4, clouds: 3 }
+  { radius: 42000, lodk: 0.95, shadow: 1024, dpr: 1, veg: 0.6, near: 120, thin: 0.6, clouds: 4, post: 1, msaa: 2, cloudRes: 160, cloudSteps: 12, shafts: 0 },
+  { radius: 72000, lodk: 1.15, shadow: 2048, dpr: 1.5, veg: 1, near: 170, thin: 1, clouds: 5, post: 1, msaa: 4, cloudRes: 320, cloudSteps: 18, shafts: 1 },
+  { radius: 110000, lodk: 1.4, shadow: 4096, dpr: 2, veg: 1, near: 260, thin: 1, clouds: 5, post: 1, msaa: 4, cloudRes: 384, cloudSteps: 26, shafts: 1 },
+  { radius: 42000, lodk: 0.8, shadow: 0, dpr: 1, veg: 0.5, near: 90, thin: 0.4, clouds: 3, post: 0, msaa: 0, cloudRes: 96, cloudSteps: 8, shafts: 0 }
 ];
 if (!QUAL[SET.qual]) SET.qual = 1;
 let Q = QUAL[SET.qual];
 
 /* ---------------- renderer ---------------- */
 const canvas = $('gl');
-// MSAA and the shadow filter are fixed when the context is made: they follow the quality at boot
-const renderer = new THREE.WebGLRenderer({ canvas, antialias: SET.qual !== 3, logarithmicDepthBuffer: true, powerPreference: 'high-performance' });
+// The scene renders into an HDR target with its own MSAA (see POST), so the canvas needs none.
+// Very low (no post pass) renders straight to the canvas without anti-aliasing.
+const renderer = new THREE.WebGLRenderer({ canvas, antialias: false, logarithmicDepthBuffer: true, powerPreference: 'high-performance' });
 renderer.toneMapping = THREE.ACESFilmicToneMapping;
 renderer.toneMappingExposure = 0.92;
 renderer.shadowMap.enabled = true;
@@ -57,7 +60,10 @@ const U = {
   uDustCol: { value: new THREE.Vector3(0.5, 0.38, 0.26) },
   uFogDen: { value: 2e-5 }, uFogFall: { value: 0.0012 }, uFogBase: { value: 0 },
   uDust: { value: 0 }, uTime: { value: 0 }, uOrg: { value: new THREE.Vector2() },
-  uCloud: { value: 0.35 }, uNight: { value: 0 }, uMoonDir: { value: new THREE.Vector3(0, 1, 0) }
+  uCloud: { value: 0.35 }, uNight: { value: 0 }, uMoonDir: { value: new THREE.Vector3(0, 1, 0) },
+  // fog mood: tint colour and amount (teal mist in the Pacific Northwest, amber desert haze ...),
+  // and how strongly the sun glows through it (light piercing the mist)
+  uFogTint: { value: new THREE.Vector3(0.3, 0.45, 0.45) }, uFogTintAmt: { value: 0 }, uMistGlow: { value: 0.2 }
 };
 const GL_NOISE = `
 float h21(vec2 p){ vec3 p3 = fract(vec3(p.xyx) * .1031); p3 += dot(p3, p3.yzx + 33.33); return fract((p3.x + p3.y) * p3.z); }
@@ -68,6 +74,7 @@ float vn(vec2 p, float per){ vec2 i = floor(p), f = fract(p); vec2 u = f*f*(3.0-
 const GL_ATMO = `
 uniform vec3 uSunDir; uniform vec3 uSunCol; uniform vec3 uZenith; uniform vec3 uHorizon; uniform vec3 uDustCol;
 uniform float uFogDen; uniform float uFogFall; uniform float uFogBase; uniform float uDust;
+uniform vec3 uFogTint; uniform float uFogTintAmt; uniform float uMistGlow;
 vec3 skyBase(vec3 d){
   float y = max(d.y, 0.0);
   float t = pow(1.0 - y, 3.5);
@@ -78,13 +85,17 @@ vec3 skyBase(vec3 d){
   c = mix(c, uDustCol * (0.25 + 0.75 * max(uSunDir.y + 0.1, 0.0)), uDust * (0.5 + 0.5 * t));
   return c;
 }
+vec3 fogColor(vec3 d){
+  vec3 fc = mix(skyBase(d), uFogTint * (0.35 + 0.65 * length(uSunCol) / 1.7), uFogTintAmt);
+  return fc + uSunCol * pow(max(dot(d, uSunDir), 0.0), 6.0) * uMistGlow;   // sun glowing through the haze
+}
 vec3 applyFog(vec3 col, vec3 wp){
   vec3 v = wp - cameraPosition; float dist = length(v); vec3 d = v / max(dist, 1e-3);
   float b = uFogFall; float dy = d.y * dist;
   float dens = uFogDen * exp(-b * (cameraPosition.y - uFogBase));
   float integ = abs(dy * b) > 1e-4 ? (1.0 - exp(-b * dy)) / (b * dy) : 1.0;
   float f = clamp(1.0 - exp(-dens * dist * integ), 0.0, 1.0);
-  return mix(col, skyBase(d), f);
+  return mix(col, fogColor(d), f);
 }
 `;
 function patch(mat, o = {}) {
@@ -102,39 +113,146 @@ function patch(mat, o = {}) {
   return mat;
 }
 
-/* ---------------- sky ---------------- */
-const skyMat = new THREE.ShaderMaterial({
-  uniforms: U, defines: { CLOUD_OCT: Q.clouds }, depthWrite: false, depthTest: false, side: THREE.BackSide,
+/* ---------------- sky ----------------
+   The sky and its clouds are ray-marched into a cubemap (skyCube), one face per frame, so the
+   expensive cloud shader runs for 1/6 of a cube face's pixels each frame. The visible dome samples
+   the cube and adds the sharp things (sun disc, moon, stars) through the cloud transmittance kept
+   in alpha. The cube also feeds the PMREM environment lighting. */
+const GL_CLOUDS = `
+uniform float uCloud; uniform float uNight; uniform vec3 uMoonDir; uniform vec2 uCloudOff; uniform float uTime;
+float h31(vec3 p){ p = fract(p * 0.1031); p += dot(p, p.zyx + 31.32); return fract((p.x + p.y) * p.z); }
+float vn3(vec3 x){ vec3 i = floor(x), f = fract(x); f = f * f * (3.0 - 2.0 * f);
+  return mix(mix(mix(h31(i), h31(i + vec3(1,0,0)), f.x), mix(h31(i + vec3(0,1,0)), h31(i + vec3(1,1,0)), f.x), f.y),
+             mix(mix(h31(i + vec3(0,0,1)), h31(i + vec3(1,0,1)), f.x), mix(h31(i + vec3(0,1,1)), h31(i + vec3(1,1,1)), f.x), f.y), f.z); }
+float vn2(vec2 p){ vec2 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);
+  return mix(mix(h21(i), h21(i + vec2(1,0)), f.x), mix(h21(i + vec2(0,1)), h21(i + vec2(1,1)), f.x), f.y); }
+// cumulus field. p: metres (x, z world; y above the camera). Returns extinction per metre.
+float cloudD(vec3 p, bool detail){
+  float h = (p.y - 1300.0) / 5200.0;
+  if (h < 0.0 || h > 1.0) return 0.0;
+  float cov = uCloud;
+  // cells ~4 km apart: one cumulus each; more cover = more and bigger cells
+  vec2 w = p.xz * 0.00014 + vec2(uTime * 0.001, uTime * 0.0004);
+  float big = vn2(w) * 0.65 + vn2(w * 2.3 + 7.3) * 0.35;
+  float cell = smoothstep(0.52 - cov * 0.42, 0.86 - cov * 0.26, big);
+  // lumps ~1 km, warped so they roll over each other like cauliflower
+  vec3 q = p * 0.0007 + vec3(uTime * 0.01, -uTime * 0.004, uTime * 0.005);
+  vec3 wq = q + (vec3(vn3(q * 0.5 + 3.1), vn3(q * 0.5 + 7.7), vn3(q * 0.5 + 1.3)) - 0.5) * 1.3;
+  float lobes = vn3(wq) * 0.6 + vn3(wq * 2.03) * 0.4;
+  float topH = 0.36 + 0.64 * cov;                                    // how tall they grow
+  float d = cell * 1.35 - h / topH * 0.95 + (lobes - 0.5) * 0.9 - 0.1;    // dome: narrower with height
+  d *= smoothstep(0.0, 0.025, h);                                    // flat base
+  if (detail && d > -0.08) d -= (1.0 - (vn3(q * 4.1) * 0.65 + vn3(q * 8.7) * 0.35)) * 0.14;   // crisp eroded edges
+  return clamp(d * 3.0, 0.0, 1.0) * 0.008;
+}
+float hg(float c, float g){ float g2 = g * g; return (1.0 - g2) / (12.566 * pow(1.0 + g2 - 2.0 * g * c, 1.5)); }
+vec4 cloudMarch(vec3 d){
+  if (d.y < 0.012 || uCloud < 0.02) return vec4(0.0, 0.0, 0.0, 1.0);
+  float t0 = 1300.0 / d.y;
+  if (t0 > 95000.0) return vec4(0.0, 0.0, 0.0, 1.0);
+  float t1 = min(6500.0 / d.y, t0 + 18000.0);
+  float dt = (t1 - t0) / float(CLOUD_STEPS);
+  float t = t0 + dt * h21(gl_FragCoord.xy);
+  bool moon = uSunDir.y < -0.05;
+  vec3 L = moon ? uMoonDir : uSunDir;
+  vec3 Lc = moon ? vec3(0.05, 0.065, 0.11) * uNight : uSunCol;
+  float mu = dot(d, L);
+  float phase = mix(hg(mu, 0.6), hg(mu, -0.25), 0.35) * 12.566;      // forward glow + soft back-scatter
+  vec3 acc = vec3(0.0); float T = 1.0;
+  vec3 off = vec3(uCloudOff.x, 0.0, uCloudOff.y);
+  for (int i = 0; i < CLOUD_STEPS; i++) {
+    vec3 p = d * t + off;
+    float den = cloudD(p, true);
+    if (den > 1e-5) {
+      float ls = cloudD(p + L * 200.0, false) * 200.0 + cloudD(p + L * 650.0, false) * 450.0;
+      // single scattering + two softer orders for multiple scattering: dense clouds stay bright
+      float e1 = exp(-ls * 1.1), e2 = exp(-ls * 0.32), e3 = exp(-ls * 0.1);
+      float a = 1.0 - exp(-den * dt);
+      float h = clamp((p.y - 1300.0) / 5200.0, 0.0, 1.0);
+      vec3 skyC = uZenith * 0.45 + uHorizon * 0.55;
+      vec3 amb = mix(skyC, vec3(dot(skyC, vec3(0.333))), 0.5) * (0.65 + 0.55 * h);   // grey-blue shaded sides
+      float powder = 1.0 - exp(-den * 500.0);
+      vec3 col = Lc * (e1 * phase + e2 * 0.5 * mix(phase, 1.0, 0.6) + e3 * 0.28) * (0.45 + 0.55 * powder) * 1.2 + amb;
+      acc += T * a * col;
+      T *= 1.0 - a;
+      if (T < 0.02) break;
+    }
+    t += dt;
+  }
+  // far clouds fade into the horizon haze (aerial perspective)
+  float fa = 1.0 - exp(-t0 / 42000.0);
+  acc = mix(acc, skyBase(d) * (1.0 - T), fa);
+  return vec4(acc, T);
+}
+`;
+// cube pass: sky gradient + clouds (no sun disc), alpha = how much the clouds let through
+const skyCubeMat = new THREE.ShaderMaterial({
+  uniforms: Object.assign({ uCloudOff: { value: new THREE.Vector2() } }, U),
+  defines: { CLOUD_STEPS: Q.cloudSteps }, depthWrite: false, depthTest: false, side: THREE.BackSide,
   vertexShader: `varying vec3 vDir; void main(){ vDir = position; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`,
-  fragmentShader: `uniform float uTime; uniform float uCloud; uniform float uNight; uniform vec3 uMoonDir; varying vec3 vDir;
-  ${GL_ATMO}${GL_NOISE}
-  float fbm(vec2 p){ float s=0.0,a=0.5; for(int i=0;i<CLOUD_OCT;i++){ s+=a*vn(p,4096.0); p*=2.03; a*=0.5; } return s; }
+  fragmentShader: `varying vec3 vDir;
+  ${GL_ATMO}${GL_NOISE}${GL_CLOUDS}
   void main(){
     vec3 d = normalize(vDir);
-    vec3 c = skyBase(d);
+    vec3 sky = d.y > 0.0 ? skyBase(d) : skyBase(normalize(vec3(d.x, 0.0, d.z) + vec3(1e-4, 0.0, 0.0))) * 0.92;  // (straight down: no NaN)
+    vec4 cl = cloudMarch(d);
+    gl_FragColor = vec4(sky * cl.a + cl.rgb, cl.a);
+  }`
+});
+const skyCubeScene = new THREE.Scene();
+skyCubeScene.add(new THREE.Mesh(new THREE.SphereGeometry(100, 48, 24), skyCubeMat));
+let skyCubeRT = null, skyCubeCam = null, skyFace = 0;
+function makeSkyCube() {
+  if (skyCubeRT) skyCubeRT.dispose();
+  skyCubeRT = new THREE.WebGLCubeRenderTarget(Q.cloudRes, { type: THREE.HalfFloatType, generateMipmaps: false, minFilter: THREE.LinearFilter, magFilter: THREE.LinearFilter });
+  skyCubeCam = new THREE.CubeCamera(1, 1000, skyCubeRT);
+  skyCubeCam.updateMatrixWorld(true);
+  if (skyMat) { skyMat.uniforms.tSky.value = skyCubeRT.texture; skyMat.uniforms.uTexel.value = 1.6 / Q.cloudRes; }
+  skyCubeMat.defines.CLOUD_STEPS = Q.cloudSteps; skyCubeMat.needsUpdate = true;
+  updateSkyCube(true);
+}
+// redraw one face (or all): clouds drift slowly, so a face every frame looks continuous
+function updateSkyCube(all) {
+  if (!skyCubeRT) return;
+  if (skyCubeCam.coordinateSystem !== renderer.coordinateSystem) { skyCubeCam.coordinateSystem = renderer.coordinateSystem; skyCubeCam.updateCoordinateSystem(); }
+  skyCubeMat.uniforms.uCloudOff.value.set(((O.x + camera.position.x) % 1e6 + 1e6) % 1e6, ((-(O.y) + camera.position.z) % 1e6 + 1e6) % 1e6);
+  const prev = renderer.getRenderTarget(), cams = skyCubeCam.children;
+  for (let k = 0; k < (all ? 6 : 1); k++) {
+    const f = all ? k : skyFace; skyFace = (skyFace + 1) % 6;
+    renderer.setRenderTarget(skyCubeRT, f);
+    renderer.render(skyCubeScene, cams[f]);
+  }
+  renderer.setRenderTarget(prev);
+}
+let skyMat = null;
+skyMat = new THREE.ShaderMaterial({
+  uniforms: Object.assign({ tSky: { value: null }, uTexel: { value: 0.006 } }, U), depthWrite: false, depthTest: false, side: THREE.BackSide,
+  vertexShader: `varying vec3 vDir; void main(){ vDir = position; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`,
+  fragmentShader: `uniform float uTime; uniform float uNight; uniform vec3 uMoonDir; uniform samplerCube tSky; uniform float uTexel; varying vec3 vDir;
+  ${GL_ATMO}${GL_NOISE}
+  void main(){
+    vec3 d = normalize(vDir);
+    // 5 taps about one cube texel apart: soft clouds instead of magnified texel blocks
+    vec3 ta = normalize(cross(d, abs(d.y) < 0.9 ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0))), tb = cross(d, ta);
+    float o = uTexel;
+    vec4 sk = textureCube(tSky, d) * 0.4 + (textureCube(tSky, d + ta * o) + textureCube(tSky, d - ta * o) + textureCube(tSky, d + tb * o) + textureCube(tSky, d - tb * o)) * 0.15;
+    vec3 c = sk.rgb; float T = sk.a;
     float sd = dot(d, uSunDir);
-    c += uSunCol * smoothstep(0.99955, 0.99985, sd) * 30.0 * smoothstep(-0.03, 0.01, d.y) * (1.0 - uDust * 0.8);
+    c += uSunCol * smoothstep(0.99955, 0.99985, sd) * 30.0 * smoothstep(-0.03, 0.01, d.y) * (1.0 - uDust * 0.8) * T;
     if (d.y > 0.0) {
       vec3 sp = d * 380.0; vec3 ip = floor(sp);
       float h = h21(ip.xy + ip.z * 17.31);
       float st = step(0.9972, h) * smoothstep(0.55, 0.0, length(fract(sp) - 0.5));
-      c += vec3(0.9, 0.92, 1.0) * st * uNight * (0.7 + 0.3 * sin(uTime * 4.0 + h * 300.0)) * 2.0 * (1.0 - uDust);
+      c += vec3(0.9, 0.92, 1.0) * st * uNight * (0.7 + 0.3 * sin(uTime * 4.0 + h * 300.0)) * 2.0 * (1.0 - uDust) * T;
       float mw = smoothstep(0.35, 0.0, abs(dot(d, normalize(vec3(0.3, 0.55, -0.75))))) * vn(d.xz * 9.0 + d.y * 4.0, 4096.0);
-      c += vec3(0.06, 0.07, 0.1) * mw * uNight * 0.4;
+      c += vec3(0.06, 0.07, 0.1) * mw * uNight * 0.4 * T;
     }
     float md = dot(d, uMoonDir);
-    c += vec3(0.85, 0.88, 0.95) * smoothstep(0.99975, 0.99987, md) * uNight * 2.2;
+    c += vec3(0.85, 0.88, 0.95) * smoothstep(0.99975, 0.99987, md) * uNight * 2.2 * T;
+    // thick weather: the low sky dissolves into the fog colour too
+    float fs = clamp(uFogDen * 800.0, 0.0, 0.9) * (1.0 - smoothstep(-0.05, 0.55, d.y));
+    c = mix(c, fogColor(d), fs);
     c += vec3(0.1, 0.13, 0.2) * pow(max(md, 0.0), 40.0) * uNight * 0.5;
-    if (d.y > 0.0 && uCloud > 0.01) {
-      vec2 uv = d.xz / (d.y + 0.1) * 1.4 + vec2(uTime * 0.0045, uTime * 0.0017);
-      float n = fbm(uv);
-      float cov = smoothstep(1.0 - uCloud * 0.75, 1.0 - uCloud * 0.75 + 0.28, n + 0.1);
-      float n2 = fbm(uv + uSunDir.xz * 0.06);
-      float lit = clamp(0.6 + (n - n2) * 4.0, 0.2, 1.3);
-      vec3 cl = (uZenith * 1.1 + uHorizon * 0.6) * 0.8 + uSunCol * 0.32 * lit;
-      cl += uSunCol * 0.35 * pow(max(sd, 0.0), 6.0);
-      c = mix(c, cl, cov * smoothstep(0.0, 0.18, d.y) * 0.92);
-    }
     gl_FragColor = vec4(c, 1.0);
     #include <tonemapping_fragment>
     #include <colorspace_fragment>
@@ -143,19 +261,96 @@ const skyMat = new THREE.ShaderMaterial({
 const sky = new THREE.Mesh(new THREE.SphereGeometry(1000, 48, 24), skyMat);
 sky.frustumCulled = false; sky.renderOrder = -10;
 scene.add(sky);
-const envScene = new THREE.Scene();
-const envSky = new THREE.Mesh(new THREE.SphereGeometry(100, 32, 16), skyMat);
-envScene.add(envSky);
 const pmrem = new THREE.PMREMGenerator(renderer);
 let envRT = null, envSunY = -9, envTime = 0;
 function updateEnv(force) {
   const now = performance.now();
-  if (!force && (Math.abs(U.uSunDir.value.y - envSunY) < 0.015 || now - envTime < 1500)) return;
+  if (!force && (Math.abs(U.uSunDir.value.y - envSunY) < 0.015 || now - envTime < 1500) && now - envTime < 8000) return;
   envSunY = U.uSunDir.value.y; envTime = now;
-  const rt = pmrem.fromScene(envScene, 0, 0.1, 1000);
-  scene.environment = rt.texture;
+  const rt = pmrem.fromCubemap(skyCubeRT.texture);
+  scene.environment = rt.texture; scene.environmentIntensity = 0.6;   // a vivid sky should not tint everything blue
   if (envRT) envRT.dispose();
   envRT = rt;
+}
+
+/* ---------------- post: HDR target + one grading pass ----------------
+   exposure -> light shafts -> radial speed blur -> filmic curve (ACES fit) -> saturation, vibrance,
+   contrast, split toning (shadow / highlight tints) -> vignette -> sRGB + dither. All grading values
+   come from updateAtmosphere (time of day, weather, biome) and the speed of the camera. */
+const POST = { on: false, rt: null, w: 0, h: 0 };
+const postMat = new THREE.ShaderMaterial({
+  uniforms: {
+    tColor: { value: null }, uRes: { value: new THREE.Vector2(1, 1) }, uExposure: { value: 1 },
+    uSat: { value: 1.18 }, uVib: { value: 0.35 }, uContrast: { value: 1.08 },
+    uShadowTint: { value: new THREE.Vector3(0.96, 1.0, 1.06) }, uHighTint: { value: new THREE.Vector3(1.05, 1.0, 0.94) },
+    uVig: { value: 0.28 }, uSpeed: { value: 0 }, uSunUV: { value: new THREE.Vector2(0.5, 0.5) }, uShafts: { value: 0 },
+    uShaftCol: { value: new THREE.Vector3(1, 0.8, 0.6) }, uTime: U.uTime
+  },
+  defines: { SHAFTS: Q.shafts },
+  depthWrite: false, depthTest: false,
+  vertexShader: `varying vec2 vUv; void main(){ vUv = uv; gl_Position = vec4(position.xy, 0.0, 1.0); }`,
+  fragmentShader: `uniform sampler2D tColor; uniform vec2 uRes; uniform float uExposure, uSat, uVib, uContrast, uVig, uSpeed, uShafts, uTime;
+  uniform vec3 uShadowTint, uHighTint, uShaftCol; uniform vec2 uSunUV; varying vec2 vUv;
+  vec3 aces(vec3 x){ return clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), 0.0, 1.0); }
+  float lum(vec3 c){ return dot(c, vec3(0.2126, 0.7152, 0.0722)); }
+  void main(){
+    vec2 uv = vUv;
+    vec3 c = texture2D(tColor, uv).rgb;
+    if (uSpeed > 0.002) {               // radial blur, strongest at the edges: rushing past
+      vec2 dir = uv - 0.5; float k = uSpeed * smoothstep(0.12, 0.75, length(dir * vec2(uRes.x / uRes.y, 1.0)));
+      vec3 acc = c;
+      for (int i = 1; i < 8; i++) acc += texture2D(tColor, uv - dir * k * 0.055 * float(i) / 7.0).rgb;
+      c = acc / 8.0;
+    }
+    #if SHAFTS
+    if (uShafts > 0.002) {              // light shafts: march toward the sun, gather bright sky
+      vec2 dv = (uSunUV - uv) / 22.0; float il = 0.0, dec = 1.0;
+      vec2 p = uv + dv * fract(sin(dot(gl_FragCoord.xy, vec2(41.3, 289.1))) * 9187.1);   // jittered start: no ghost copies
+      for (int i = 0; i < 22; i++) { p += dv; vec3 s = texture2D(tColor, clamp(p, 0.001, 0.999)).rgb; il += min(max(lum(s) - 1.1, 0.0), 1.2) * dec; dec *= 0.94; }
+      float fall = smoothstep(1.2, 0.0, length((uv - uSunUV) * vec2(uRes.x / uRes.y, 1.0)));
+      c += uShaftCol * il * uShafts * 0.045 * fall;
+    }
+    #endif
+    c = aces(c * uExposure);
+    float l = lum(c);
+    c = mix(vec3(l), c, uSat);
+    float s = max(c.r, max(c.g, c.b)) - min(c.r, min(c.g, c.b));
+    c = mix(vec3(l), c, 1.0 + uVib * (1.0 - s));                       // vibrance: lift dull colours most
+    c = clamp(c, 0.0, 1.0);
+    c = mix(c, c * c * (3.0 - 2.0 * c), uContrast - 1.0);              // S-curve
+    c *= mix(uShadowTint, uHighTint, smoothstep(0.05, 0.75, lum(c)));
+    vec2 vq = (uv - 0.5) * vec2(uRes.x / uRes.y, 1.0);
+    c *= 1.0 - (uVig + uSpeed * 0.25) * smoothstep(0.35, 1.05, length(vq) * 1.25);
+    c = clamp(c, 0.0, 1.0);
+    c = mix(c * 12.92, 1.055 * pow(c, vec3(1.0 / 2.4)) - 0.055, step(0.0031308, c));
+    float n = fract(sin(dot(gl_FragCoord.xy + fract(uTime) * 61.0, vec2(12.9898, 78.233))) * 43758.5453);
+    gl_FragColor = vec4(c + (n - 0.5) / 255.0, 1.0);
+  }`
+});
+const postScene = new THREE.Scene(), postCam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
+{ const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.BufferAttribute(new Float32Array([-1, -1, 0, 3, -1, 0, -1, 3, 0]), 3)); g.setAttribute('uv', new THREE.BufferAttribute(new Float32Array([0, 0, 2, 0, 0, 2]), 2));
+  const m = new THREE.Mesh(g, postMat); m.frustumCulled = false; postScene.add(m); }
+const _dbs = new THREE.Vector2();
+function postSetup() {
+  POST.on = !!Q.post && renderer.extensions.has('EXT_color_buffer_float');
+  postMat.defines.SHAFTS = Q.shafts; postMat.needsUpdate = true;
+  if (POST.rt) { POST.rt.dispose(); POST.rt = null; }
+  POST.w = POST.h = 0;
+}
+function renderFrame() {
+  if (!POST.on) { renderer.render(scene, camera); return; }
+  renderer.getDrawingBufferSize(_dbs);
+  if (!POST.rt || POST.w !== _dbs.x || POST.h !== _dbs.y) {
+    if (POST.rt) POST.rt.dispose();
+    POST.rt = new THREE.WebGLRenderTarget(_dbs.x, _dbs.y, { type: THREE.HalfFloatType, samples: Q.msaa, depthBuffer: true });
+    POST.w = _dbs.x; POST.h = _dbs.y; postMat.uniforms.uRes.value.set(_dbs.x, _dbs.y);
+  }
+  renderer.setRenderTarget(POST.rt);
+  renderer.render(scene, camera);
+  renderer.setRenderTarget(null);
+  postMat.uniforms.tColor.value = POST.rt.texture;
+  postMat.uniforms.uExposure.value = renderer.toneMappingExposure;
+  renderer.render(postScene, postCam);
 }
 
 /* ---------------- lights ---------------- */
@@ -862,7 +1057,7 @@ function rebase(nx, ny) {
   FOOT.pos.x -= dx; FOOT.pos.z += dy;
   camPos.x -= dx; camPos.z += dy; camera.position.x -= dx; camera.position.z += dy;
   cine.x -= dx; cine.z += dy;
-  particles.shift(dx, dy);
+  particles.shift(dx, dy); streaks.shift(dx, dy);
   U.uOrg.value.set(((O.x % 8192) + 8192) % 8192, -(((O.y % 8192) + 8192) % 8192));
 }
 
@@ -1315,14 +1510,17 @@ function updateCamera(dt, v) {
   lookIdle += dt;
   if (lookIdle > 2.5) { camYaw = damp(camYaw, 0, 1.6, dt); camPitch = damp(camPitch, 0, 1.6, dt); }
   let target = _v3, look = _v4;
+  const fast = clamp((speed - 10) / 50, 0, 1);   // 0 below ~22 mph, 1 at ~135 mph
   if (camMode === 0 || camMode === 1) {
-    const d = camMode === 0 ? camDist : camDist * 1.9, h = camMode === 0 ? 2.5 : 4.6;
+    // pull back and sit a little lower as speed builds: the road rushes under the camera
+    const d = (camMode === 0 ? camDist : camDist * 1.9) * (1 + fast * 0.22), h = (camMode === 0 ? 2.5 : 4.6) - fast * 0.45;
     const cy = Math.cos(camYaw), sy = Math.sin(camYaw);
     const bx = -(flatF.x * cy - flatF.z * sy), bz = -(flatF.z * cy + flatF.x * sy);
     target.set(v.pos.x + bx * d, v.pos.y + h + camPitch * d * 0.8, v.pos.z + bz * d);
     look.copy(v.pos).addScaledVector(flatF, 3.5); look.y += 1.1;
     if (!camInit) { camPos.copy(target); camInit = true; }
-    camPos.x = damp(camPos.x, target.x, 7, dt); camPos.z = damp(camPos.z, target.z, 7, dt); camPos.y = damp(camPos.y, target.y, 5, dt);
+    const stiff = 7 + fast * 9;   // some lag sells acceleration; too much and the truck shrinks away at speed
+    camPos.x = damp(camPos.x, target.x, stiff, dt); camPos.z = damp(camPos.z, target.z, stiff, dt); camPos.y = damp(camPos.y, target.y, 5, dt);
     const gh = ground(camPos.x, camPos.z).h + 0.9; if (camPos.y < gh) camPos.y = gh;
     camLook.lerp(look, 1 - Math.exp(-14 * dt));
   } else if (camMode === 2) {
@@ -1345,8 +1543,20 @@ function updateCamera(dt, v) {
   }
   camera.position.copy(camPos);
   camera.lookAt(camLook);
-  const fov = (camMode === 3 ? 38 : 60) + (camMode < 2 ? clamp(speed - 20, 0, 40) * 0.25 : 0);
-  if (Math.abs(camera.fov - fov) > 0.05) { camera.fov = damp(camera.fov, fov, 3, dt); camera.updateProjectionMatrix(); }
+  // speed shake: fine, fast, stronger off-road (incommensurate sines, so it never loops visibly)
+  if (camMode < 3) {
+    const off = v === truck && !GQ.road ? 2.2 : 1, t = U.uTime.value;
+    const a = Math.pow(clamp((speed - 16) / 45, 0, 1), 1.6) * 0.045 * off + Math.min(0.12, (v.impact || 0) * 0.01);
+    camera.translateX(a * (Math.sin(t * 31.7) * 0.6 + Math.sin(t * 17.3 + 1.7) * 0.4));
+    camera.translateY(a * (Math.sin(t * 27.1 + 0.6) * 0.6 + Math.sin(t * 13.9 + 2.9) * 0.4));
+    camera.rotateZ(a * 0.25 * Math.sin(t * 9.3));
+  }
+  // field of view widens with speed (and a little more in power mode on the throttle)
+  const kick = v.boost && v.ctl && v.ctl.thr > 0.5 ? 4 * clamp(speed / 30, 0, 1) : 0;
+  const fov = camMode === 3 ? 38 : (camMode === 2 ? 66 : 60) + Math.pow(fast, 0.85) * 22 + kick;
+  if (Math.abs(camera.fov - fov) > 0.05) { camera.fov = damp(camera.fov, fov, 2.5, dt); camera.updateProjectionMatrix(); }
+  postMat.uniforms.uSpeed.value = camMode === 3 ? 0 : clamp((speed - 24) / 40, 0, 1) * 0.9;
+  streaks.update(dt, v, camMode === 3 ? 0 : clamp((speed - 20) / 30, 0, 1));
 }
 
 /* ---------------- on foot and fly (noclip) ----------------
@@ -1457,7 +1667,42 @@ function collideFoot(p) {
   if (Math.abs(p.y - truck.pos.y) < 2.2) { truck.axes(); const fx = truck.fwd.x, fy = -truck.fwd.z; box(wxOf(truck.pos.x), wyOf(truck.pos.z), fx, fy, 2.5, 1.0); }
   p.x += ox; p.z -= oy;
 }
+/* wind streaks: faint lines fixed in the world that the camera rushes past at speed */
+const streaks = (() => {
+  const N = 160, pos = new Float32Array(N * 6), col = new Float32Array(N * 6), P = [];
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.BufferAttribute(pos, 3)); g.setAttribute('color', new THREE.BufferAttribute(col, 3));
+  const mat = new THREE.LineBasicMaterial({ vertexColors: true, transparent: true, blending: THREE.AdditiveBlending, depthWrite: false });
+  const m = new THREE.LineSegments(g, mat); m.frustumCulled = false; m.renderOrder = 7; m.visible = false; scene.add(m);
+  for (let i = 0; i < N; i++) P.push(new THREE.Vector3(0, -1e6, 0));
+  const f = new THREE.Vector3(), r = new THREE.Vector3(), u = new THREE.Vector3(), q = new THREE.Vector3();
+  const spawn = (p, near) => { // ahead of the camera, in a ring around its forward axis
+    const a = Math.random() * Math.PI * 2, rad = 2.5 + Math.random() * 7, ahead = near ? 4 + Math.random() * 40 : 30 + Math.random() * 14;
+    p.copy(camera.position).addScaledVector(f, ahead).addScaledVector(r, Math.cos(a) * rad).addScaledVector(u, Math.sin(a) * rad * 0.6);
+  };
+  return {
+    update(dt, v, k) {
+      m.visible = k > 0.01 && !FOOT.on;
+      if (!m.visible) return;
+      camera.getWorldDirection(f); r.crossVectors(f, camera.up).normalize(); u.crossVectors(r, f);
+      const sp = v.v.length(), len = sp * 0.05, c = U.uHorizon.value, br = 0.22 * k;
+      for (let i = 0; i < N; i++) {
+        const p = P[i];
+        q.copy(p).sub(camera.position);
+        if (q.dot(f) < 0.5 || q.length() > 60) spawn(p, p.y < -1e5);
+        const o = i * 6;
+        pos[o] = p.x; pos[o + 1] = p.y; pos[o + 2] = p.z;
+        pos[o + 3] = p.x + v.v.x / (sp || 1) * len; pos[o + 4] = p.y + v.v.y / (sp || 1) * len; pos[o + 5] = p.z + v.v.z / (sp || 1) * len;
+        col[o] = (0.5 + c.x) * br; col[o + 1] = (0.5 + c.y) * br; col[o + 2] = (0.5 + c.z) * br;   // head bright, tail fades out
+        col[o + 3] = col[o + 4] = col[o + 5] = 0;
+      }
+      g.attributes.position.needsUpdate = true; g.attributes.color.needsUpdate = true;
+    },
+    shift(dx, dy) { for (const p of P) { p.x -= dx; p.z += dy; } }
+  };
+})();
 function updateFootCamera(dt) {
+  postMat.uniforms.uSpeed.value = 0; streaks.update(dt, truck, 0);
   const f = FOOT;
   camera.position.copy(f.pos);
   camera.position.y += f.fly ? 0 : FOOT_EYE + Math.sin(f.bob * 2) * 0.04 * clamp(f.speed / FOOT_WALK, 0, 1.5);
@@ -1659,21 +1904,60 @@ function sunVector(hours, lat) {
   const e = -Math.cos(dec) * Math.sin(H), n = Math.sin(dec) * Math.cos(phi) - Math.cos(dec) * Math.cos(H) * Math.sin(phi), u = Math.sin(dec) * Math.sin(phi) + Math.cos(dec) * Math.cos(H) * Math.cos(phi);
   return new THREE.Vector3(e, u, -n).normalize();
 }
+// fog: density, dust: dust storm, cloud: cumulus cover 0..1, rain: rain streaks, mood: fog tint
+// strength. Clear days keep fair-weather cumulus: the sky should never look empty.
 const WEATHERS = {
-  clear: { fog: 1.1e-5, dust: 0, cloud: 0.18 },
-  haze: { fog: 3.2e-5, dust: 0.12, cloud: 0.3 },
-  cloudy: { fog: 2.2e-5, dust: 0, cloud: 0.75 },
-  overcast: { fog: 5.5e-5, dust: 0, cloud: 0.98 },
-  dust: { fog: 2.6e-4, dust: 0.85, cloud: 0.4 },
-  mist: { fog: 1.6e-4, dust: 0, cloud: 0.5 },
+  clear: { fog: 1.2e-5, dust: 0, cloud: 0.3, rain: 0, mood: 0 },
+  haze: { fog: 5.5e-5, dust: 0.12, cloud: 0.25, rain: 0, mood: 0.35 },
+  cloudy: { fog: 2.2e-5, dust: 0, cloud: 0.55, rain: 0, mood: 0.1 },
+  overcast: { fog: 1.5e-4, dust: 0, cloud: 0.96, rain: 0, mood: 0.45 },
+  dust: { fog: 1.1e-3, dust: 0.85, cloud: 0.3, rain: 0, mood: 0.6 },
+  mist: { fog: 1.1e-3, dust: 0, cloud: 0.6, rain: 0, mood: 0.8 },
+  rain: { fog: 4.5e-4, dust: 0, cloud: 0.9, rain: 1, mood: 0.7 },
 };
+// weather odds by biome group (core.js: 1 hot desert, 2 cold desert, 3 steppe, 4 mediterranean,
+// 5 humid, 6 oceanic / Pacific Northwest, 7 continental, 8 subarctic, 9 tundra)
+const WODDS = {
+  arid: [['clear', 0.5], ['haze', 0.18], ['dust', 0.12], ['cloudy', 0.2]],
+  pnw: [['mist', 0.27], ['rain', 0.22], ['overcast', 0.13], ['cloudy', 0.16], ['clear', 0.22]],
+  green: [['clear', 0.32], ['cloudy', 0.3], ['haze', 0.1], ['rain', 0.11], ['mist', 0.07], ['overcast', 0.1]],
+  north: [['clear', 0.35], ['cloudy', 0.25], ['mist', 0.2], ['overcast', 0.12], ['rain', 0.08]],
+  med: [['clear', 0.6], ['haze', 0.2], ['cloudy', 0.2]],
+};
+const biomeKey = (g) => g >= 1 && g <= 3 ? 'arid' : g === 6 ? 'pnw' : g === 4 ? 'med' : g >= 8 ? 'north' : 'green';
 function pickWeather(region) {
-  const r = Math.random(), arid = region.grp >= 1 && region.grp <= 3;
-  if (arid) return r < 0.5 ? 'clear' : r < 0.72 ? 'haze' : r < 0.86 ? 'dust' : 'cloudy';
-  return r < 0.35 ? 'clear' : r < 0.55 ? 'cloudy' : r < 0.7 ? 'haze' : r < 0.85 ? 'overcast' : 'mist';
+  let r = Math.random();
+  for (const [k, w] of WODDS[biomeKey(region.grp)]) { if ((r -= w) <= 0) return k; }
+  return 'clear';
 }
 let region = { grp: 3, lat: 39, lon: -100, state: '' };
 const col3 = (r, g, b) => new THREE.Vector3(r, g, b);
+/* sky palette by sun height (sin of elevation), linear radiance before exposure:
+   night navy -> violet/magenta dusk -> blood red just after sunset -> furnace orange at sunset ->
+   golden hour -> deep saturated blue day. hemiS / hemiG: sky and ground ambient. */
+const SKYK = [
+  { e: -0.30, zen: [0.004, 0.006, 0.022], hor: [0.008, 0.012, 0.034], sun: [0, 0, 0], sat: 0.9 },
+  { e: -0.15, zen: [0.012, 0.010, 0.050], hor: [0.12, 0.035, 0.11], sun: [0, 0, 0], sat: 1.05 },
+  { e: -0.05, zen: [0.05, 0.03, 0.15], hor: [0.85, 0.15, 0.10], sun: [1.0, 0.12, 0.03], sat: 1.3 },
+  { e: 0.00, zen: [0.11, 0.07, 0.25], hor: [1.35, 0.34, 0.10], sun: [1.9, 0.42, 0.09], sat: 1.34 },
+  { e: 0.07, zen: [0.10, 0.17, 0.45], hor: [1.15, 0.58, 0.26], sun: [1.9, 0.92, 0.38], sat: 1.28 },
+  { e: 0.20, zen: [0.04, 0.16, 0.62], hor: [0.5, 0.64, 0.86], sun: [1.8, 1.42, 1.0], sat: 1.16 },
+  { e: 0.50, zen: [0.025, 0.12, 0.66], hor: [0.32, 0.54, 0.92], sun: [1.85, 1.68, 1.5], sat: 1.12 },
+];
+const _k = (key, e) => {
+  let i = 0; while (i < SKYK.length - 2 && e > SKYK[i + 1].e) i++;
+  const A = SKYK[i], B = SKYK[i + 1], t = clamp((e - A.e) / (B.e - A.e), 0, 1), s = t * t * (3 - 2 * t);
+  const a = A[key], b = B[key];
+  return Array.isArray(a) ? col3(lerp(a[0], b[0], s), lerp(a[1], b[1], s), lerp(a[2], b[2], s)) : lerp(a, b, s);
+};
+const MOOD = { // fog tint, split tone (shadows, highlights)
+  pnw: { tint: [0.13, 0.30, 0.29], sh: [0.9, 1.03, 1.05], hi: [1.0, 1.03, 0.97] },
+  north: { tint: [0.20, 0.30, 0.36], sh: [0.92, 1.0, 1.08], hi: [1.02, 1.01, 0.97] },
+  arid: { tint: [0.78, 0.50, 0.27], sh: [0.98, 0.97, 1.05], hi: [1.07, 1.0, 0.9] },
+  green: { tint: [0.30, 0.40, 0.42], sh: [0.95, 1.0, 1.07], hi: [1.04, 1.0, 0.95] },
+  med: { tint: [0.6, 0.5, 0.42], sh: [0.96, 0.99, 1.06], hi: [1.06, 1.0, 0.93] },
+};
+const _sp = new THREE.Vector3(), _gc = new THREE.Color();
 function updateAtmosphere(dt) {
   const s = sunVector(G.time, region.lat || 39);
   const W = G.weather;
@@ -1682,35 +1966,65 @@ function updateAtmosphere(dt) {
   const tw = WEATHERS[W.kind];
   const k = 1 - Math.exp(-dt * 0.05);
   W.fog = lerp(W.fog, tw.fog, k); W.dust = lerp(W.dust, tw.dust, k); W.cloud = lerp(W.cloud, tw.cloud, k);
+  W.rain = lerp(W.rain || 0, tw.rain, k * 3); W.mood = lerp(W.mood || 0, tw.mood, k);
   const e = s.y;
-  const day = sstep(-0.12, 0.2, e), low = Math.exp(-Math.max(e, 0) * 7) * sstep(-0.15, 0.02, e);
-  const night = 1 - sstep(-0.2, 0.02, e);
-  U.uSunDir.value.copy(s.y > -0.25 ? s : s);
-  const sunCol = col3(1.0, 0.93, 0.84).lerp(col3(1.0, 0.5, 0.2), low).multiplyScalar(sstep(-0.06, 0.06, e) * (1 - W.cloud * 0.55) * (1 - W.dust * 0.6) * 1.6);
+  const day = sstep(-0.12, 0.2, e), night = 1 - sstep(-0.2, 0.02, e);
+  const warm = sstep(-0.08, 0.0, e) * (1 - sstep(0.05, 0.22, e));     // sunset / golden-hour weight
+  U.uSunDir.value.copy(s);
+  const grey = W.cloud > 0.8 ? (W.cloud - 0.8) * 2.5 : 0;              // only overcast greys the sky
+  // direct sun under cloud: heavy cover leaves soft, diffuse light; mist lets some sun pierce through
+  const shade = (1 - W.dust * 0.6) * (1 - sstep(0.55, 1.0, W.cloud) * 0.8) * (1 - W.mood * 0.3);
+  const sunCol = _k('sun', e).multiplyScalar(sstep(-0.06, 0.02, e) * shade);
   U.uSunCol.value.copy(sunCol);
-  const zen = col3(0.006, 0.009, 0.02).lerp(col3(0.07, 0.16, 0.42), day).lerp(col3(0.1, 0.11, 0.16), low * 0.6);
-  const hor = col3(0.012, 0.016, 0.03).lerp(col3(0.42, 0.5, 0.58), day).lerp(col3(0.75, 0.42, 0.22), low * 0.85);
-  const grey = W.cloud * 0.55;
-  zen.lerp(col3(0.25, 0.27, 0.3).multiplyScalar(0.2 + day * 0.8), grey); hor.lerp(col3(0.38, 0.4, 0.42).multiplyScalar(0.15 + day * 0.85), grey);
+  const zen = _k('zen', e), hor = _k('hor', e);
+  const mood = MOOD[biomeKey(region.grp)];
+  const gz = col3(0.2, 0.22, 0.26).multiplyScalar(0.15 + day * 0.85), gh = col3(0.42, 0.44, 0.46).multiplyScalar(0.12 + day * 0.88);
+  zen.lerp(gz, grey * 0.8); hor.lerp(gh, grey * 0.7);
+  if (W.mood > 0.4 && biomeKey(region.grp) !== 'arid') { // moody wet weather: cool teal-green air
+    const t = (W.mood - 0.4) * 1.2 * day;
+    hor.lerp(col3(...mood.tint).multiplyScalar(1.4), t * 0.55); zen.lerp(col3(mood.tint[0] * 0.5, mood.tint[1] * 0.7, mood.tint[2] * 1.1), t * 0.4);
+  }
   U.uZenith.value.copy(zen); U.uHorizon.value.copy(hor);
-  U.uDustCol.value.set(0.55, 0.38, 0.22).multiplyScalar(0.15 + day * 0.85);
+  U.uDustCol.value.set(0.6, 0.38, 0.18).multiplyScalar(0.15 + day * 0.85);
   U.uFogDen.value = W.fog; U.uDust.value = W.dust; U.uCloud.value = W.cloud; U.uNight.value = night;
+  // fog mood: biome tint in bad weather, the sunset colour at sunset (the whole world glows)
+  U.uFogTint.value.set(...mood.tint).lerp(hor, warm * 0.8);
+  U.uFogTintAmt.value = clamp(W.mood * 0.75 + warm * 0.45, 0, 0.85) * (0.3 + 0.7 * day);
+  U.uMistGlow.value = 0.18 + W.mood * 0.9 + warm * 0.5;
   const moon = col3(-s.x * 0.7 + 0.2, Math.max(0.35, -s.y * 0.8 + 0.3), -s.z * 0.7 - 0.1).normalize();
   U.uMoonDir.value.copy(moon);
   // light from sun or moon
   const useSun = e > -0.04;
   const ld = useSun ? s : moon;
   sun.color.setRGB(useSun ? sunCol.x : 0.5, useSun ? sunCol.y : 0.58, useSun ? sunCol.z : 0.8);
-  sun.intensity = useSun ? 2.2 * sstep(-0.04, 0.08, e) : 0.25 * night;
+  sun.intensity = useSun ? 2.3 * sstep(-0.04, 0.06, e) : 0.25 * night;
   const tp = focus();
   const snap = 2 * SH / (Q.shadow || 512);
   const cx = Math.round(tp.x / snap) * snap, cz = Math.round(tp.z / snap) * snap;
   sun.target.position.set(cx, tp.y, cz);
   sun.position.set(cx + ld.x * 600, tp.y + Math.max(ld.y, 0.05) * 600, cz + ld.z * 600);
-  renderer.toneMappingExposure = lerp(1.6, 0.92, day);
-  hemi.color.setRGB(zen.x * 0.35 + hor.x * 0.65, zen.y * 0.35 + hor.y * 0.65, zen.z * 0.35 + hor.z * 0.65).multiplyScalar(2.0);
-  hemi.groundColor.setRGB(0.16, 0.13, 0.1).multiplyScalar(0.15 + 0.85 * day);
-  hemi.intensity = 0.2 + 0.6 * day;
+  renderer.toneMappingExposure = lerp(1.7, 0.95, day) * (1 - warm * 0.06) * (1 - W.mood * 0.14);
+  // ambient: sky colour from above, warm bounce below; at sunset both carry the furnace glow
+  { // ambient from the sky, half desaturated: a vivid sky should not paint the whole world blue
+    const r = zen.x * 0.3 + hor.x * 0.7, g = zen.y * 0.3 + hor.y * 0.7, b = zen.z * 0.3 + hor.z * 0.7, l = (r + g + b) / 3, ds = 0.5 - warm * 0.35;
+    hemi.color.setRGB(lerp(r, l, ds), lerp(g, l, ds), lerp(b, l, ds)).multiplyScalar(2.0);
+  }
+  hemi.groundColor.setRGB(0.16, 0.13, 0.1).multiplyScalar(0.15 + 0.85 * day).lerp(_gc.setRGB(hor.x * 0.35, hor.y * 0.22, hor.z * 0.15), warm * 0.7);
+  hemi.intensity = 0.25 + 0.6 * day + warm * 0.25 + (1 - shade) * 0.45 * day;   // dull days: more sky fill
+  // grading
+  const pu = postMat.uniforms;
+  pu.uSat.value = _k('sat', e) * (1 - W.dust * 0.15) * (1 - grey * 0.12);
+  pu.uVib.value = 0.4; pu.uContrast.value = 1.1 + warm * 0.06;
+  const sw = col3(1.0, 0.9, 1.08), hw = col3(1.1, 0.97, 0.86);     // sunset: magenta shadows, orange highlights
+  pu.uShadowTint.value.set(...mood.sh).lerp(sw, warm); pu.uHighTint.value.set(...mood.hi).lerp(hw, warm);
+  pu.uVig.value = 0.22 + W.mood * 0.12;
+  // light shafts: through mist and rain most, golden hour next, a hint at noon
+  _sp.copy(camera.position).addScaledVector(s, 5000).project(camera);
+  const onScreen = _sp.z < 1 && Math.abs(_sp.x) < 1.6 && Math.abs(_sp.y) < 1.6 && e > -0.03 ? 1 - sstep(1.0, 1.6, Math.max(Math.abs(_sp.x), Math.abs(_sp.y))) : 0;
+  pu.uSunUV.value.set(_sp.x * 0.5 + 0.5, _sp.y * 0.5 + 0.5);
+  pu.uShafts.value = onScreen * (0.25 + W.mood * 1.1 + warm * 0.45) * (1 - grey * 0.5);
+  pu.uShaftCol.value.copy(sunCol).multiplyScalar(1 / Math.max(0.3, Math.max(sunCol.x, sunCol.y, sunCol.z)));
+  rain.set(W.rain || 0);
   // headlights at dusk
   const dark = e < 0.04 || W.fog > 1.5e-4;
   const want = lightsOn || dark;
@@ -1719,6 +2033,29 @@ function updateAtmosphere(dt) {
   cabLight.intensity = night > 0.5 ? 0.6 : 0; cabLight.visible = night > 0.5;
   updateEnv(false);
 }
+/* rain: 1800 streaks in a 50 m box that follows the camera, moved entirely in the vertex shader */
+const rain = (() => {
+  const N = 1800, pos = new Float32Array(N * 6), seed = new Float32Array(N * 6);
+  for (let i = 0; i < N; i++) { const a = Math.random(), b = Math.random(), c = Math.random(), r = Math.random(); for (let v = 0; v < 2; v++) { seed.set([a, b, c], i * 6 + v * 3); pos[i * 6 + v * 3 + 1] = v; } void r; }
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.BufferAttribute(pos, 3)); g.setAttribute('seed', new THREE.BufferAttribute(seed, 3));
+  const mat = new THREE.ShaderMaterial({
+    uniforms: { uRain: { value: 0 }, uTime: U.uTime, uCam: { value: new THREE.Vector3() }, uWind: { value: new THREE.Vector3(1.5, 0, 0.8) }, uCol: { value: new THREE.Vector3(0.6, 0.66, 0.7) } },
+    transparent: true, depthWrite: false, blending: THREE.AdditiveBlending,
+    vertexShader: `attribute vec3 seed; uniform float uRain, uTime; uniform vec3 uCam, uWind; varying float vA;
+      void main(){
+        float B = 50.0; vec3 fall = vec3(uWind.x, -14.0, uWind.z);
+        vec3 p = seed * B + fall * uTime * (0.9 + 0.2 * seed.x);
+        p = mod(p - uCam + B * 0.5, B) - B * 0.5 + uCam;
+        p -= fall * 0.05 * position.y;
+        vA = step(seed.y, uRain) * 0.35 * (1.0 - smoothstep(10.0, 25.0, length(p - uCam)));
+        gl_Position = projectionMatrix * viewMatrix * vec4(p, 1.0);
+      }`,
+    fragmentShader: `uniform vec3 uCol; varying float vA; void main(){ if (vA < 0.01) discard; gl_FragColor = vec4(uCol * vA, 1.0); }`
+  });
+  const m = new THREE.LineSegments(g, mat); m.frustumCulled = false; m.renderOrder = 6; m.visible = false; scene.add(m);
+  return { set(v) { mat.uniforms.uRain.value = v; m.visible = v > 0.02; mat.uniforms.uCam.value.copy(camera.position); mat.uniforms.uCol.value.copy(U.uHorizon.value).multiplyScalar(0.5).addScalar(0.25); } };
+})();
 
 /* ---------------- survival & interaction ---------------- */
 function toast(msg, cls, ms) {
@@ -2207,7 +2544,7 @@ async function startAt(wx, wy, keepState, yawOverride, hOverride, exact, offroad
   region = C.regionAt(rp.x, rp.y);
   G.lastState = region.state; if (region.state && !region.state.includes(',')) G.states.add(region.state);
   G.weather.kind = pickWeather(region);
-  const W = WEATHERS[G.weather.kind]; G.weather.fog = W.fog; G.weather.dust = W.dust; G.weather.cloud = W.cloud;
+  const W = WEATHERS[G.weather.kind]; Object.assign(G.weather, { fog: W.fog, dust: W.dust, cloud: W.cloud, rain: W.rain, mood: W.mood });
   loadingWorld = true; G.state = 'loading';
   $('ltext').textContent = 'Building the world around you…';
   $('title').classList.remove('hide'); $('loading').classList.remove('hide');
@@ -2266,13 +2603,13 @@ const applySettings = () => {
   SET.units = $('sUnits').value; SET.time = +$('sTime').value; SET.assist = +$('sAssist').value; SET.raid = +$('sRaid').value; SET.vol = +$('sVol').value;
   const q = +$('sQual').value;
   if (q !== SET.qual) {
-    const aa = (SET.qual !== 3) !== (q !== 3) || (SET.qual >= 1) !== (q >= 1);
+    const aa = (SET.qual >= 1) !== (q >= 1);
     SET.qual = q; Q = QUAL[q]; DR.scale = 1; resize();
     sun.castShadow = Q.shadow > 0; sun.shadow.mapSize.set(Q.shadow || 512, Q.shadow || 512); if (sun.shadow.map) { sun.shadow.map.dispose(); sun.shadow.map = null; }
-    skyMat.defines.CLOUD_OCT = Q.clouds; skyMat.needsUpdate = true;
+    postSetup(); makeSkyCube();
     // vegetation thinning applies to nodes built from now on (as before for Q.veg); the near distance at once
     lodDirty = true; lastLodPos = { x: 1e12, y: 1e12 };
-    if (aa) toast('Anti-aliasing and shadow filtering change after a reload', '', 3500);
+    if (aa) toast('Shadow filtering changes after a reload', '', 3500);
   }
   SET.dynres = +$('sRes').value; SET.vegcol = +$('sVegCol').value;
   truck.assist = !!SET.assist; if (audio.master) audio.master.gain.value = SET.vol;
@@ -2436,7 +2773,7 @@ function frame(now) {
     if (G.state === 'drive') updateHUD(dt);
   }
   sky.position.copy(camera.position);
-  if (G.state !== 'loading') renderer.render(scene, camera);
+  if (G.state !== 'loading') { updateSkyCube(false); renderFrame(); }
 }
 
 /* ---------------- boot ---------------- */
@@ -2453,6 +2790,7 @@ function frame(now) {
     atlasURL = URL.createObjectURL(new Blob([bufs[4]], { type: 'image/jpeg' }));
     atlasImg = new Image(); atlasImg.src = atlasURL; await atlasImg.decode();
     $('tatlas').style.backgroundImage = `url(${atlasURL})`;
+    postSetup(); makeSkyCube();
     const nw = clamp((navigator.hardwareConcurrency || 4) - 1, 2, 6);
     for (let i = 0; i < nw; i++) {
       const w = new Worker('js/worker.js');
@@ -2470,7 +2808,7 @@ function frame(now) {
     }
     $('loading').classList.add('hide');
     buildTitle(store.get('save', null));
-    window.__dl = { openMap, mapView, drawMap, MT, raid: () => spawnRaider(), frameSim: (secs) => { for (let i = 0; i < secs * 30; i++) { updateRaiders(1 / 30); for (let k = 0; k < 4; k++) { for (const v of vehicles) v.step(FIXED); for (const v of vehicles) if (v.ai) { collideObstacles(v); collideCars(truck, v); } } } return vehicles.map(v => v.ai ? [+v.pos.distanceTo(truck.pos).toFixed(1), +v.speed.toFixed(1), v.hp, !!v.dead] : 'truck'); }, snap: () => { camInit = false; for (let i = 0; i < 90; i++) updateCamera(1 / 30, truck); lodDirty = true; lodUpdate(); }, sim: (secs, ctl) => { const out = []; const n = Math.round(secs / FIXED); for (let i = 0; i < n; i++) { const wx = wxOf(truck.pos.x), wy = wyOf(truck.pos.z); refreshCarRoads(wx, wy); if (i % 60 === 0) { truck.surfCache = C.surfaceAt(wx, wy, truck.pos.y); lodUpdate(); } truck.ctl = Object.assign({ thr: 0, brk: 0, steer: 0, hb: 0 }, typeof ctl === 'function' ? ctl(i * FIXED, truck) : ctl); truck.step(FIXED); collideObstacles(truck); if (Math.abs(truck.pos.x) > 2500 || Math.abs(truck.pos.z) > 2500) rebase(Math.round(wxOf(truck.pos.x) / 1000) * 1000, Math.round(wyOf(truck.pos.z) / 1000) * 1000); if (i % 120 === 0) out.push([+(i * FIXED).toFixed(1), +truck.speed.toFixed(1), truck.gear, Math.round(truck.rpm), +truck.up.y.toFixed(2), GQ.road ? 1 : 0, +(truck.pos.y - ground(truck.pos.x, truck.pos.z).h).toFixed(2)]); } return out; }, G, truck, C, NODES, scene, renderer, camera, startAt, STARTS, U, vehicles, setCam: (m) => { camMode = m; }, ground, wxOf, wyOf, region: () => region, FOOT, updateFoot, toggleFoot, toggleFly, keys, pressed, findInteraction, OBST };
+    window.__dl = { openMap, mapView, drawMap, MT, raid: () => spawnRaider(), frameSim: (secs) => { for (let i = 0; i < secs * 30; i++) { updateRaiders(1 / 30); for (let k = 0; k < 4; k++) { for (const v of vehicles) v.step(FIXED); for (const v of vehicles) if (v.ai) { collideObstacles(v); collideCars(truck, v); } } } return vehicles.map(v => v.ai ? [+v.pos.distanceTo(truck.pos).toFixed(1), +v.speed.toFixed(1), v.hp, !!v.dead] : 'truck'); }, snap: () => { camInit = false; for (let i = 0; i < 90; i++) updateCamera(1 / 30, truck); lodDirty = true; lodUpdate(); }, sim: (secs, ctl) => { const out = []; const n = Math.round(secs / FIXED); for (let i = 0; i < n; i++) { const wx = wxOf(truck.pos.x), wy = wyOf(truck.pos.z); refreshCarRoads(wx, wy); if (i % 60 === 0) { truck.surfCache = C.surfaceAt(wx, wy, truck.pos.y); lodUpdate(); } truck.ctl = Object.assign({ thr: 0, brk: 0, steer: 0, hb: 0 }, typeof ctl === 'function' ? ctl(i * FIXED, truck) : ctl); truck.step(FIXED); collideObstacles(truck); if (Math.abs(truck.pos.x) > 2500 || Math.abs(truck.pos.z) > 2500) rebase(Math.round(wxOf(truck.pos.x) / 1000) * 1000, Math.round(wyOf(truck.pos.z) / 1000) * 1000); if (i % 120 === 0) out.push([+(i * FIXED).toFixed(1), +truck.speed.toFixed(1), truck.gear, Math.round(truck.rpm), +truck.up.y.toFixed(2), GQ.road ? 1 : 0, +(truck.pos.y - ground(truck.pos.x, truck.pos.z).h).toFixed(2)]); } return out; }, G, truck, C, NODES, scene, renderer, camera, startAt, STARTS, U, vehicles, setCam: (m) => { camMode = m; }, ground, wxOf, wyOf, region: () => region, sunVector, FOOT, updateFoot, toggleFoot, toggleFly, keys, pressed, findInteraction, OBST, WEATHERS, skyNow: () => { updateAtmosphere(0); updateSkyCube(true); updateEnv(true); }, postMat, frameRender: () => { updateSkyCube(false); renderFrame(); } };
     requestAnimationFrame(frame);
   } catch (e) {
     console.error(e);
