@@ -1,0 +1,200 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Dustline</title>
+<link rel="icon" href="data:,">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Overpass:ital,wght@0,300;0,400;0,600;0,800;1,800&display=swap" rel="stylesheet">
+<style>
+/*
+VOICE: quiet, roadside, late-afternoon; a game, not an app.
+IDEA: a highway sign and a glovebox road atlas. HUD reads like signage.
+PICTURE: the 3D world itself; title screen sits on the real shaded-relief atlas.
+COLOUR and TYPE: dusk ink #0f1113, sign green #1d5e43, amber #e8a33a, bone #efe6d6; Overpass (Highway Gothic heir).
+LAYOUT: HUD in the four corners, compass at top, atlas full screen.
+*/
+:root{--ink:#0f1113;--bone:#efe6d6;--dim:#b9ae9c;--green:#1d5e43;--amber:#e8a33a;--red:#c4472f;--panel:rgba(14,16,18,.62)}
+*{box-sizing:border-box;min-width:0}
+html,body{margin:0;height:100%;overflow:hidden;background:#0b0c0d;color:var(--bone);font:16px/1.45 Overpass,system-ui,sans-serif;-webkit-font-smoothing:antialiased}
+canvas#gl{position:fixed;inset:0;width:100%;height:100%;display:block}
+.hide{display:none!important}
+button{font:inherit;color:inherit;cursor:pointer}
+.vig{position:fixed;inset:0;pointer-events:none;background:radial-gradient(ellipse at 50% 55%,transparent 55%,rgba(0,0,0,.38) 100%)}
+#thirst{position:fixed;inset:0;pointer-events:none;opacity:0;transition:opacity 2s;backdrop-filter:saturate(.3) blur(1.5px);background:radial-gradient(ellipse at center,transparent 35%,rgba(60,20,0,.45))}
+/* HUD */
+#hud{position:fixed;inset:0;pointer-events:none;transition:opacity .6s}
+#hud.off{opacity:0}
+.tc{position:absolute;top:14px;left:50%;transform:translateX(-50%);display:flex;flex-direction:column;align-items:center;gap:8px}
+#compass{width:min(460px,80vw);height:34px;display:block;-webkit-mask:linear-gradient(90deg,transparent,#000 18%,#000 82%,transparent);mask:linear-gradient(90deg,transparent,#000 18%,#000 82%,transparent)}
+.where{display:flex;align-items:center;gap:10px;font-size:15px;text-shadow:0 1px 3px rgba(0,0,0,.8);white-space:nowrap}
+.shield{display:inline-grid;place-items:center;min-width:46px;height:34px;padding:0 6px;font-weight:800;font-size:15px;border-radius:4px}
+.sh0{background:#1f3f8f;color:#fff;border-top:7px solid #b52a2a;border-radius:4px 4px 16px 16px}
+.sh1{background:#f4f1e8;color:#111;border:2px solid #111;border-radius:4px 4px 14px 14px}
+.sh2{background:#f4f1e8;color:#111;border:2px solid #111;border-radius:50%;min-width:38px}
+.sh3{background:#5a4d3a;color:#efe6d6;font-size:12px;font-weight:600;letter-spacing:.02em}
+#elev{color:var(--dim)}
+.bl{position:absolute;left:22px;bottom:20px;display:flex;align-items:flex-end;gap:14px;text-shadow:0 2px 6px rgba(0,0,0,.6)}
+#spd{font-size:64px;font-weight:800;line-height:.9;font-variant-numeric:tabular-nums;letter-spacing:-.02em}
+.spdu{display:flex;flex-direction:column;gap:6px;padding-bottom:4px}
+#unit{font-size:13px;color:var(--dim)}
+#gear{font-size:22px;font-weight:800;color:var(--amber)}
+#rpm{width:150px;height:4px;background:rgba(255,255,255,.15);border-radius:2px;overflow:hidden;margin-top:2px}
+#rpm>i{display:block;height:100%;width:30%;background:var(--bone)}
+.br{position:absolute;right:22px;bottom:20px;width:230px;display:flex;flex-direction:column;gap:9px;text-shadow:0 1px 3px rgba(0,0,0,.7)}
+.meter{display:grid;grid-template-columns:72px 1fr 44px;align-items:center;gap:8px;font-size:13px}
+.meter b{font-weight:600;color:var(--dim)}
+.bar{height:6px;background:rgba(255,255,255,.14);border-radius:3px;overflow:hidden}
+.bar>i{display:block;height:100%;width:50%;background:var(--bone);transition:width .3s}
+.meter span{text-align:right;font-variant-numeric:tabular-nums}
+.meter.low .bar>i{background:var(--red)}
+.inv{display:flex;gap:14px;font-size:13px;color:var(--dim);justify-content:flex-end}
+.inv b{color:var(--bone);font-weight:600}
+#prompt{position:absolute;left:50%;bottom:120px;transform:translateX(-50%);background:var(--panel);padding:10px 16px;border-radius:6px;font-size:15px;display:flex;align-items:center;gap:10px}
+kbd{display:inline-grid;place-items:center;min-width:26px;height:26px;padding:0 6px;border:1px solid rgba(239,230,214,.5);border-radius:4px;font:600 13px Overpass,sans-serif;background:rgba(255,255,255,.06)}
+#prog{position:absolute;left:0;bottom:0;height:3px;background:var(--amber);width:0}
+#prompt{overflow:hidden}
+#toasts{position:absolute;top:136px;left:50%;transform:translateX(-50%);display:flex;flex-direction:column;align-items:center;gap:8px}
+.toast{background:var(--panel);padding:8px 16px;border-radius:6px;font-size:15px;animation:tin .4s ease both}
+.toast.big{background:var(--green);border:2px solid #e9efe9;font-weight:800;font-size:22px;padding:10px 22px;border-radius:8px;letter-spacing:.01em}
+.toast.warn{background:rgba(120,30,20,.85)}
+@keyframes tin{from{opacity:0;transform:translateY(-8px)}}
+#raider{position:absolute;top:104px;left:50%;transform:translateX(-50%);color:#ff8a6a;font-weight:800;font-size:13px;letter-spacing:.04em}
+#clock{position:absolute;top:18px;right:22px;font-size:14px;color:var(--dim);text-align:right;text-shadow:0 1px 3px #000}
+#clock b{color:var(--bone);font-size:18px;font-weight:600;display:block}
+#odo{position:absolute;top:18px;left:22px;font-size:13px;color:var(--dim);text-shadow:0 1px 3px #000;line-height:1.5}
+#odo b{color:var(--bone);font-weight:600}
+/* screens */
+.screen{position:fixed;inset:0;display:flex;z-index:10}
+#title{background:#0e1011}
+#title .atlas{position:absolute;inset:0;background-size:cover;background-position:center;filter:saturate(.85) brightness(.72);transition:opacity 1s}
+#title .credits{font-size:11px;opacity:.6;margin-top:18px;line-height:1.45}#title .credits a{color:inherit}
+#title .shade{position:absolute;inset:0;background:linear-gradient(90deg,rgba(10,11,12,.94) 0,rgba(10,11,12,.84) 380px,rgba(10,11,12,.15) 70%,rgba(10,11,12,.35))}
+.tpanel{position:relative;width:min(440px,100%);padding:clamp(24px,5vh,56px) 32px;display:flex;flex-direction:column;gap:18px;overflow-y:auto}
+h1{font-size:clamp(48px,7vw,76px);font-weight:800;font-style:italic;line-height:.95;margin:0;letter-spacing:-.02em}
+h1 small{display:block;font-size:15px;font-style:normal;font-weight:400;color:var(--dim);letter-spacing:0;margin-top:12px;line-height:1.45}
+.starts{display:flex;flex-direction:column;gap:6px}
+.start{display:grid;grid-template-columns:auto 1fr;gap:2px 12px;align-items:center;text-align:left;background:rgba(255,255,255,.04);border:1px solid rgba(239,230,214,.12);border-radius:8px;padding:10px 12px;min-height:44px;transition:background .15s,border-color .15s}
+.start:hover,.start:focus-visible{background:rgba(29,94,67,.35);border-color:rgba(239,230,214,.4);outline:none}
+.start .shield{grid-row:span 2;height:30px;min-width:42px;font-size:13px}
+.start b{font-weight:600}
+.start i{font-style:normal;font-size:13px;color:var(--dim)}
+.hint{font-size:13px;color:var(--dim)}
+#loading{position:absolute;left:0;right:0;bottom:0;padding:18px 32px;display:flex;align-items:center;gap:16px;font-size:14px;color:var(--dim)}
+#lbar{flex:1;max-width:360px;height:3px;background:rgba(255,255,255,.12)}
+#lbar>i{display:block;height:100%;width:0;background:var(--amber);transition:width .2s}
+#pin{position:absolute;width:14px;height:14px;margin:-7px 0 0 -7px;border-radius:50%;background:var(--amber);box-shadow:0 0 0 4px rgba(232,163,58,.3);pointer-events:none}
+/* map */
+#map{background:#0d0f10;z-index:20;flex-direction:column}
+#map canvas{flex:1;width:100%;height:100%;cursor:grab;display:block}
+.mapbar{position:absolute;top:0;left:0;right:0;display:flex;align-items:center;gap:14px;padding:14px 20px;background:linear-gradient(180deg,rgba(10,11,12,.9),transparent);flex-wrap:wrap}
+.mapbar h2{margin:0;font-size:22px;font-weight:800;font-style:italic}
+.mapbar .sp{flex:1}
+.btn{background:rgba(255,255,255,.07);border:1px solid rgba(239,230,214,.25);border-radius:6px;padding:9px 14px;min-height:40px}
+.btn:hover{background:rgba(29,94,67,.5)}
+.btn.pri{background:var(--green);border-color:#cfe0d6}
+#mapinfo{position:absolute;left:20px;bottom:18px;background:var(--panel);padding:10px 14px;border-radius:6px;font-size:14px;max-width:min(520px,90vw)}
+/* pause */
+#pause{background:rgba(8,9,10,.72);backdrop-filter:blur(6px);z-index:30;justify-content:center;align-items:center}
+.card{width:min(760px,94vw);max-height:90vh;overflow:auto;background:#141618;border:1px solid rgba(239,230,214,.15);border-radius:12px;padding:28px;display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:28px}
+.card h2{margin:0 0 12px;font-size:28px;font-weight:800;font-style:italic}
+.card h3{margin:0 0 10px;font-size:14px;font-weight:600;color:var(--dim)}
+.keys{display:grid;grid-template-columns:auto 1fr;gap:7px 12px;font-size:14px;align-items:center}
+.set{display:grid;grid-template-columns:1fr auto;gap:10px;align-items:center;font-size:14px;margin-bottom:10px}
+.set select,.set input{font:inherit;font-size:15px;background:#0e1011;color:var(--bone);border:1px solid rgba(239,230,214,.25);border-radius:6px;padding:6px 8px;min-height:36px}
+.col{display:flex;flex-direction:column;gap:10px}
+.stats{font-size:14px;color:var(--dim);line-height:1.7}
+.stats b{color:var(--bone)}
+@media(max-width:640px){.card{grid-template-columns:1fr}.br{width:180px}#spd{font-size:46px}.tpanel{padding:20px}}
+:focus-visible{outline:2px solid var(--amber);outline-offset:2px}
+</style>
+</head>
+<body>
+<canvas id="gl"></canvas>
+<div class="vig"></div>
+<div id="thirst"></div>
+<div id="hud" class="off">
+  <div id="odo"></div>
+  <div id="clock"></div>
+  <div class="tc">
+    <canvas id="compass" width="920" height="68"></canvas>
+    <div class="where"><span id="shield" class="shield sh3">OFF ROAD</span><span><span id="place">—</span> <span id="elev"></span></span></div>
+  </div>
+  <div id="raider" class="hide">VEHICLE BEHIND YOU</div>
+  <div id="toasts"></div>
+  <div id="prompt" class="hide"><kbd>E</kbd><span id="ptext"></span><i id="prog"></i></div>
+  <div class="bl">
+    <div id="spd">0</div>
+    <div class="spdu"><span id="gear">N</span><span id="unit">mph</span><div id="rpm"><i></i></div></div>
+  </div>
+  <div class="br">
+    <div class="meter" id="mfuel"><b>Fuel</b><div class="bar"><i></i></div><span></span></div>
+    <div class="meter" id="mwater"><b>Water</b><div class="bar"><i></i></div><span></span></div>
+    <div class="meter" id="mcond"><b>Truck</b><div class="bar"><i></i></div><span></span></div>
+    <div class="inv"><span>Cans <b id="icans">0</b></span><span>Bottles <b id="ibot">0</b></span><span>Scrap <b id="iscrap">0</b></span><span>Tapes <b id="itapes">0</b></span></div>
+  </div>
+</div>
+
+<div id="title" class="screen">
+  <div class="atlas" id="tatlas"></div>
+  <div class="shade"></div>
+  <div class="tpanel">
+    <h1>Dustline<small>The continental United States at 1:1, built from real relief, climate and highway data. Nobody is left. Drive.</small></h1>
+    <div class="starts" id="starts"></div>
+    <p class="hint">Or click anywhere on the map to start on the nearest road.</p>
+    <p class="hint credits">Live map: elevation from Terrain Tiles (Mapzen / USGS 3DEP, NASA SRTM, ETOPO1 and others), roads and buildings &copy; <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap contributors</a>, vector tiles by <a href="https://openfreemap.org" target="_blank" rel="noopener">OpenFreeMap</a> / <a href="https://openmaptiles.org" target="_blank" rel="noopener">OpenMapTiles</a>. Base data: NOAA ETOPO2, Natural Earth, Köppen-Geiger.</p>
+  </div>
+  <div id="pin" class="hide"></div>
+  <div id="loading"><span id="ltext">Loading map data…</span><div id="lbar"><i></i></div></div>
+</div>
+
+<div id="map" class="screen hide">
+  <canvas id="mapc"></canvas>
+  <div class="mapbar"><h2>Road atlas</h2><span class="hint" id="maphint">Drag to pan, scroll to zoom. Click to set a waypoint.</span><span class="sp"></span>
+    <button class="btn" id="mclear">Clear waypoint</button><button class="btn" id="mdrop">Drop truck at waypoint</button><button class="btn pri" id="mclose">Back to the road <kbd>M</kbd></button></div>
+  <div id="mapinfo"></div>
+</div>
+
+<div id="pause" class="screen hide">
+  <div class="card">
+    <div class="col">
+      <h2>Paused</h2>
+      <div class="stats" id="stats"></div>
+      <h3>Settings</h3>
+      <label class="set">Speed units<select id="sUnits"><option value="mph">mph / feet</option><option value="kmh">km/h / metres</option></select></label>
+      <label class="set">Graphics<select id="sQual"><option value="0">Low</option><option value="1">Medium</option><option value="2">High</option></select></label>
+      <label class="set">Time of day speed<select id="sTime"><option value="0">Frozen</option><option value="1">Real time</option><option value="30">1 day = 48 min</option><option value="120">1 day = 12 min</option></select></label>
+      <label class="set">Drift assist<select id="sAssist"><option value="1">On</option><option value="0">Off</option></select></label>
+      <label class="set">Raiders<select id="sRaid"><option value="1">Rare</option><option value="0">Off</option></select></label>
+      <label class="set">Sound volume<input id="sVol" type="range" min="0" max="1" step="0.05" value="0.7"></label>
+      <label class="set">Map data<select id="sLive"><option value="1">Live (real roads, buildings, 30 m relief)</option><option value="0">Built-in (offline)</option></select></label>
+      <div style="display:flex;gap:10px;flex-wrap:wrap;margin-top:6px"><button class="btn pri" id="resume">Resume</button><button class="btn" id="toTitle">New start</button><button class="btn" id="skip">Skip to next morning</button></div>
+    </div>
+    <div class="col">
+      <h3>Controls</h3>
+      <div class="keys">
+        <kbd>W A S D</kbd><span>Drive, steer, brake and reverse (arrows work too)</span>
+        <kbd>Space</kbd><span>Handbrake, for drifts</span>
+        <kbd>E</kbd><span>Hold to search wrecks, husks and pumps, or to collect water</span>
+        <kbd>F</kbd><span>Pour a jerry can into the tank</span>
+        <kbd>G</kbd><span>Drink a bottle of water</span>
+        <kbd>V</kbd><span>Patch the truck with scrap</span>
+        <kbd>R</kbd><span>Put the truck back on its wheels</span>
+        <kbd>C</kbd><span>Camera: chase, far, hood, roadside</span>
+        <kbd>L</kbd><span>Headlights</span>
+        <kbd>N</kbd><span>Radio (tapes add stations)</span>
+        <kbd>M</kbd><span>Road atlas and waypoint</span>
+        <kbd>P</kbd><span>Hide the HUD for photos</span>
+        <kbd>Esc</kbd><span>Pause</span>
+      </div>
+      <p class="hint">A gamepad works: left stick steers, triggers drive and brake, A is the handbrake. Drag the mouse to look around.</p>
+    </div>
+  </div>
+</div>
+
+<script src="js/core.js"></script>
+<script type="module" src="js/main.js"></script>
+</body>
+</html>

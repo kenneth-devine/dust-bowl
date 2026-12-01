@@ -1,0 +1,1 @@
+{ "name": "dustline", "private": true, "version": "0.1.0", "description": "1:1 continental US driving game", "scripts": { "serve": "python3 -m http.server 8765", "test": "node test_core.js" }, "devDependencies": { "puppeteer-core": "^23.0.0" } }

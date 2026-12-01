@@ -1,0 +1,96 @@
+# Dustline
+
+A chill post-apocalyptic driving game across the continental United States at 1:1 scale.
+The world is generated from real public data plus deterministic procedural detail.
+It runs in the browser (three.js r170, no build step).
+
+## Run it
+
+```bash
+python3 -m http.server 8765      # from this folder
+# open http://localhost:8765
+```
+
+Any static server works. The page loads ~8 MB of baked data from `data/` (binary layers are packed as lossless PNGs, see tools/BAKE.md).
+
+With an internet connection the game also streams **live map data** around you (on by default, Settings → Map data):
+real elevation (AWS Terrain Tiles, ~15–30 m), real roads including dirt tracks, real bridges, real building footprints and fuel stations (OpenStreetMap via OpenFreeMap vector tiles). Tiles are cached in IndexedDB, so places you have visited load offline. If the services can't be reached the game falls back to the built-in map.
+
+## What is real and what is procedural
+
+### Live (online, near the player)
+
+| Layer | Source | Resolution | Notes |
+|---|---|---|---|
+| Relief | AWS Terrain Tiles (Terrarium PNG; USGS 3DEP, SRTM, ETOPO1 …) | z13 ≈ 15 m near you, coarser zooms for far LODs | Bare-earth DEM, so roads sit on their real grades and bridges span real valleys. Procedural detail shrinks to wheel-scale lumps. |
+| Roads | OpenStreetMap (OpenMapTiles schema, OpenFreeMap z14/z13 tiles) | exact | Interstates as two one-way carriageways, highways, streets, dirt tracks. Road height = DEM smoothed over ~20 m; bridges run straight between their abutments; names and shields from route refs. |
+| Buildings | OSM footprints | exact | Each footprint becomes a husk on its minimum-area rectangle, mapped height where known. |
+| Fuel stations | OSM `amenity=fuel` | exact | Pump canopy beside the nearest road. |
+
+### Built-in (always available, everywhere else)
+
+| Layer | Source | Resolution | Procedural on top |
+|---|---|---|---|
+| Relief | NOAA ETOPO2v2 | 2 arc-min (~3.7 km) | Ridged mountains, rolling hills, mesas/terraces in arid land, dunes, wheel-scale bumps. Amplitude follows the real local relief, so plains stay flat and mountains get rugged. |
+| Climate / biome | Köppen-Geiger raster (kgcpy) | 1/36° (~3 km) | Biome groups, plus rules for the Great Plains prairie, Appalachian hardwoods, PNW rainforest, Sonoran saguaros, Mojave Joshua trees, Keys palms. Snow line and tree line from latitude and altitude. |
+| Highways | Natural Earth 10m roads | 313,000 km of US Interstates, US and state routes | Bake step pulls each road sideways into valleys and passes (like a surveyor), adds switchbacks where the grade is too steep, then runtime splines, grade-limited profiles, cuts, fills, bridges. |
+| Rivers, lakes, coast | Natural Earth 10m, ETOPO ocean mask | – | Carved channels, lake levels, sea level only where connected to the ocean (Death Valley stays dry at −86 m). |
+| Towns | Natural Earth populated places (679 US) | – | Concrete husks on a lot grid, street-aligned, towers in big city cores; gas stations; procedural hamlets every ~7 km cell along roads. |
+| States | Natural Earth admin-1 | – | "Welcome to …" signs. |
+
+Projection: spherical Lambert Conformal Conic (33°N/45°N), the standard US map projection; scale error < 2% across the lower 48.
+
+## Architecture
+
+```
+data/            baked data: dem/layers/lines as lossless PNG + checksums, meta.json, atlas.jpg
+js/core.js       world core, shared by workers and main thread (deterministic)
+                 - projection, noise, raster sampling
+                 - natural(x,y): real relief + procedural detail
+                 - dense road/river splines, block-wise height profiles
+                 - buildNode(level, ix, iy): terrain mesh, roads, bridges, water,
+                   vegetation, husks, wrecks, telephone poles/wires
+js/worker.js     builds quadtree nodes off the main thread
+js/fetcher.js    live map data: downloads + caches tiles, decodes Terrarium PNGs and
+                 Mapbox vector tiles into compact arrays for the cores; also renders the
+                 zoomed-in road atlas tiles (hillshade + OSM water and roads)
+js/main.js       renderer, atmosphere, LOD streaming, physics, survival, raiders,
+                 audio, HUD, atlas, save
+tools/           bake.py (data pipeline), headless test scripts
+```
+
+Key ideas:
+
+- **Quadtree LOD.** Node sizes 256 m (level 0) to 32.8 km (level 7). A node splits when the player is within `size × lodk` of it. View radius 42–110 km by quality. Coarser nodes are shown until all finer children are ready (no holes). Skirts hide cracks.
+- **Floating origin.** The scene re-centres every 2.5 km, so float32 precision holds anywhere on the continent. Shader noise uses a world offset modulo 8192 m, so textures stay continuous across re-centres.
+- **Live tiles, deterministic nodes.** The fetcher worker decodes each tile once; the main thread installs it into its own core and every build worker in the same order. A node is queued until every tile it needs (`C.liveNeeds`) is loaded or has failed, so all cores build identical meshes. Failed tiles fall back to the baked data.
+- **Physics on the rendered mesh.** Level-0 nodes return their height grid. The truck samples the same triangles that are drawn, plus the road profile for the paved surface and bridge decks.
+- **Truck.** Raycast suspension, Pacejka-style lateral grip with fall-off past the peak (so it slides), friction circle (power oversteer), handbrake, AWD with rear bias, 6-speed auto, surface grip (asphalt, dirt, sand, snow, grass), drift assist (counter-steer by body slip angle), body-ground contact for rollovers.
+- **Atmosphere.** Physically-flavoured sky (sun, moon, stars, Milky Way haze, clouds), height fog with sun inscattering on every material, PMREM environment from the sky, weather states (clear, haze, cloudy, overcast, mist, dust storm), day/night with real sun position for the latitude.
+
+## Controls
+
+W A S D / arrows drive · Space handbrake · E search / collect water · F jerry can · G drink · V repair · R recover · C camera · L lights · N radio · M atlas · P hide HUD · Esc pause. Gamepad supported.
+
+## Testing
+
+- `node test_core.js` – builds nodes at known places and prints timings and counts, then runs offline checks of the live path with synthetic tiles (bridge across a tile cut, determinism, overpass physics). Without Node, on macOS: `jsc test_core.js -- <dir with dem.bin layers.bin lines.bin>` (`jsc` lives in `/System/Library/Frameworks/JavaScriptCore.framework/Versions/Current/Helpers/`).
+- `python3 tools/cdp.py look <lon,lat> <out.png> [--sim s] [--cam c] [--hour h] [--clear 1] [--live 0|1]` – screenshot after a scripted drive. Python standard library only, drives Chrome over the DevTools protocol (no Node needed). `CHROME_ARGS` passes extra flags, e.g. a host-resolver rule to test offline fallback.
+
+`tools/` also has the original puppeteer-core scripts:
+
+- `look.js <start|lon,lat> <out> <hour> <cam> <simSeconds>` – screenshot after a scripted drive.
+- `phys.js`, `raid.js`, `ui.js` – physics, raider and UI checks.
+
+`window.__dl` exposes `sim(seconds, controls)`, `snap()`, `startAt(x,y)` and more for scripted tests.
+
+## Known limits (prototype)
+
+- Built-in map: base relief is ~3.7 km and only major highways exist. Live mode fixes both where tiles load.
+- Live mode has no rivers or lakes from OSM yet (baked rivers are off with real relief, baked lakes are kept). Land cover is still climate + noise.
+- Tunnels are driven over the top of the mountain (no terrain holes yet).
+- Bridges longer than 1.2 km are elevated over water but otherwise follow the DEM away from their ends.
+- Where some tiles failed to download, the baked map shows through with visible seams.
+- Heavy scenes reach 2–4 M triangles. Use Low quality on integrated GPUs.
+
+See `CLAUDE.md` for the roadmap to full-resolution live data.
