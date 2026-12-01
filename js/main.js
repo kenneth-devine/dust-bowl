@@ -859,6 +859,7 @@ function rebase(nx, ny) {
   O.x = nx; O.y = ny;
   for (const n of NODES.values()) if (n.group) { n.group.position.set(n.x0 - O.x, 0, -(n.y0 - O.y)); n.group.updateMatrix(); }
   for (const v of vehicles) { v.pos.x -= dx; v.pos.z += dy; }
+  FOOT.pos.x -= dx; FOOT.pos.z += dy;
   camPos.x -= dx; camPos.z += dy; camera.position.x -= dx; camera.position.z += dy;
   cine.x -= dx; cine.z += dy;
   particles.shift(dx, dy);
@@ -1348,6 +1349,124 @@ function updateCamera(dt, v) {
   if (Math.abs(camera.fov - fov) > 0.05) { camera.fov = damp(camera.fov, fov, 3, dt); camera.updateProjectionMatrix(); }
 }
 
+/* ---------------- on foot and fly (noclip) ----------------
+   X leaves or enters the truck, Z toggles flying. On foot: first person, WASD, Shift runs,
+   Space jumps, E searches as from the truck. Flying: WASD along the view, Space up, Ctrl down,
+   mouse wheel sets the speed (2 m/s .. 3 km/s), Shift x3. While on foot the world (streaming,
+   origin, shadows, HUD) follows the player; the truck stays parked on its handbrake. */
+const FOOT = { on: false, fly: false, pos: new THREE.Vector3(), v: new THREE.Vector3(), yaw: 0, pitch: 0, flySpeed: 40, grounded: false, bob: 0, speed: 0 };
+const focus = () => FOOT.on ? FOOT.pos : truck.pos;
+const FOOT_EYE = 1.65, FOOT_R = 0.4, FOOT_WALK = 7.5, FOOT_RUN = 14, FOOT_JUMP = 7.5, FOOT_G = 22;
+function lockPointer() { try { if (document.pointerLockElement !== canvas) { const r = canvas.requestPointerLock(); if (r && r.catch) r.catch(() => { }); } } catch (e) { } } // can be refused (no focus): drag-look still works
+function unlockPointer() { try { if (document.pointerLockElement) document.exitPointerLock(); } catch (e) { } }
+function toggleFoot() {
+  if (!FOOT.on) {
+    if (truck.speed > 4) { toast('Slow down to get out'); return; }
+    truck.axes();
+    FOOT.on = true; FOOT.fly = false;
+    FOOT.pos.copy(truck.pos).addScaledVector(truck.right, -2.1);   // driver's side
+    FOOT.pos.y = ground(FOOT.pos.x, FOOT.pos.z, truck.pos.y + 1).h;
+    FOOT.v.set(0, 0, 0); FOOT.yaw = Math.atan2(-truck.fwd.z, truck.fwd.x); FOOT.pitch = 0;
+    toast('On foot. X: back in the truck · Shift: run · Space: jump · Z: fly · click to look around', '', 5000);
+    lockPointer();
+  } else {
+    const d = Math.hypot(FOOT.pos.x - truck.pos.x, FOOT.pos.z - truck.pos.z);
+    if (d > 6 || FOOT.fly) { toast(FOOT.fly ? 'Land first (Z), then get in' : 'Walk back to the truck to get in'); return; }
+    FOOT.on = false; camInit = false; unlockPointer();
+  }
+}
+function toggleFly() {
+  if (!FOOT.on) { if (truck.speed > 4) { toast('Slow down first'); return; } toggleFoot(); if (!FOOT.on) return; }
+  FOOT.fly = !FOOT.fly; FOOT.v.set(0, 0, 0);
+  toast(FOOT.fly ? 'Flying. Mouse wheel: speed · Space up · Ctrl down · Shift faster · Z: land' : 'Walking', '', FOOT.fly ? 4500 : 1600);
+}
+function footInput(dt) {
+  let mx = 0, mz = 0, up = 0, run = keys.has('ShiftLeft') || keys.has('ShiftRight'), jump = pressed.has('Space');
+  if (keys.has('KeyW') || keys.has('ArrowUp')) mz += 1;
+  if (keys.has('KeyS') || keys.has('ArrowDown')) mz -= 1;
+  if (keys.has('KeyA') || keys.has('ArrowLeft')) mx -= 1;
+  if (keys.has('KeyD') || keys.has('ArrowRight')) mx += 1;
+  if (keys.has('Space')) up += 1;
+  if (keys.has('ControlLeft') || keys.has('ControlRight')) up -= 1;
+  let pads = []; try { pads = navigator.getGamepads ? navigator.getGamepads() : []; } catch (e) { }
+  for (const p of pads) {
+    if (!p) continue;
+    const ax = p.axes[0] || 0, ay = p.axes[1] || 0, rx = p.axes[2] || 0, ry = p.axes[3] || 0;
+    if (Math.abs(ax) > 0.15) mx += ax; if (Math.abs(ay) > 0.15) mz -= ay;
+    if (Math.abs(rx) > 0.15) FOOT.yaw -= rx * dt * 2.6; if (Math.abs(ry) > 0.15) FOOT.pitch = clamp(FOOT.pitch - ry * dt * 2, -1.5, 1.5);
+    if (p.buttons[0] && p.buttons[0].pressed) { up = 1; if (!p._j) jump = true; } p._j = p.buttons[0] && p.buttons[0].pressed;
+    if (p.buttons[7] && p.buttons[7].value > 0.3) run = true;
+    if (p.buttons[6] && p.buttons[6].value > 0.3) up = -1;
+  }
+  return { mx: clamp(mx, -1, 1), mz: clamp(mz, -1, 1), up, run, jump };
+}
+function updateFoot(dt) {
+  const f = FOOT, c = footInput(dt);
+  const cy = Math.cos(f.yaw), sy = Math.sin(f.yaw);
+  if (f.fly) {
+    const cp = Math.cos(f.pitch), sp = Math.sin(f.pitch);
+    const dx = cp * cy * c.mz + sy * c.mx, dy = sp * c.mz + c.up, dz = -cp * sy * c.mz + cy * c.mx;
+    const l = Math.hypot(dx, dy, dz), v = f.flySpeed * (c.run ? 3 : 1);
+    const tx = l > 0 ? dx / l * v : 0, ty = l > 0 ? dy / l * v : 0, tz = l > 0 ? dz / l * v : 0;
+    const k = 1 - Math.exp(-8 * dt);   // quick but smooth start and stop
+    f.v.x += (tx - f.v.x) * k; f.v.y += (ty - f.v.y) * k; f.v.z += (tz - f.v.z) * k;
+    f.pos.addScaledVector(f.v, dt);
+    f.grounded = false; f.speed = f.v.length();
+    return;
+  }
+  // walking / running: quick on the ground, a little air control
+  const l = Math.hypot(c.mx, c.mz), sp = (c.run ? FOOT_RUN : FOOT_WALK) * Math.min(1, l);
+  const tx = l > 0 ? (cy * c.mz + sy * c.mx) / l * sp : 0, tz = l > 0 ? (-sy * c.mz + cy * c.mx) / l * sp : 0;
+  const k = 1 - Math.exp(-(f.grounded ? 14 : 2.5) * dt);
+  f.v.x += (tx - f.v.x) * k; f.v.z += (tz - f.v.z) * k;
+  if (c.jump && f.grounded) { f.v.y = FOOT_JUMP; f.grounded = false; }
+  f.v.y -= FOOT_G * dt;
+  const was = f.grounded;
+  f.pos.addScaledVector(f.v, dt);
+  collideFoot(f.pos);
+  const g = ground(f.pos.x, f.pos.z, f.pos.y + 0.6).h;
+  // land, or stick to the ground running downhill (no hopping off every slope)
+  if (f.pos.y <= g || (was && f.v.y <= 0 && f.pos.y - g < 0.35 + Math.hypot(f.v.x, f.v.z) * dt * 1.2)) { f.pos.y = g; f.v.y = 0; f.grounded = true; }
+  else f.grounded = false;
+  f.speed = Math.hypot(f.v.x, f.v.z);
+  f.bob += f.grounded ? f.speed * dt * 1.6 : 0;
+  if (f.pos.y < -600) { f.pos.y = ground(f.pos.x, f.pos.z).h + 2; f.v.set(0, 0, 0); }
+}
+/* push the player out of trees/rocks (unless switched off), husks, wrecks and the truck */
+function collideFoot(p) {
+  const wx = wxOf(p.x), wy = wyOf(p.z), r = FOOT_R;
+  const kx0 = Math.floor((wx - 4) / 32), kx1 = Math.floor((wx + 4) / 32), ky0 = Math.floor((wy - 4) / 32), ky1 = Math.floor((wy + 4) / 32);
+  let ox = 0, oy = 0;
+  const box = (cx, cy, c, s, hx, hy) => {
+    const dx = wx - cx, dy = wy - cy, lx = dx * c + dy * s, ly = -dx * s + dy * c;
+    const qx = clamp(lx, -hx, hx), qy = clamp(ly, -hy, hy);
+    let ex = lx - qx, ey = ly - qy, d = Math.hypot(ex, ey), pen;
+    if (d >= r) return;
+    if (d < 1e-4) { const px = hx - Math.abs(lx), py = hy - Math.abs(ly); if (px < py) { ex = Math.sign(lx) || 1; ey = 0; pen = px + r; } else { ex = 0; ey = Math.sign(ly) || 1; pen = py + r; } }
+    else { pen = r - d; ex /= d; ey /= d; }
+    ox += (ex * c - ey * s) * pen; oy += (ex * s + ey * c) * pen;
+  };
+  for (let kx = kx0; kx <= kx1; kx++) for (let ky = ky0; ky <= ky1; ky++) {
+    const arr = OBST.get(okey(kx, ky)); if (!arr) continue;
+    for (const o of arr) {
+      if (p.y > o.h - 0.2 || (o.veg && !SET.vegcol)) continue;
+      if (o.t === 'c') { const dx = wx - o.x, dy = wy - o.y, d = Math.hypot(dx, dy), m = r + o.r; if (d < m && d > 1e-4) { ox += dx / d * (m - d); oy += dy / d * (m - d); } }
+      else box(o.x, o.y, o.c, o.s, o.hx, o.hy);
+    }
+  }
+  if (Math.abs(p.y - truck.pos.y) < 2.2) { truck.axes(); const fx = truck.fwd.x, fy = -truck.fwd.z; box(wxOf(truck.pos.x), wyOf(truck.pos.z), fx, fy, 2.5, 1.0); }
+  p.x += ox; p.z -= oy;
+}
+function updateFootCamera(dt) {
+  const f = FOOT;
+  camera.position.copy(f.pos);
+  camera.position.y += f.fly ? 0 : FOOT_EYE + Math.sin(f.bob * 2) * 0.04 * clamp(f.speed / FOOT_WALK, 0, 1.5);
+  camera.rotation.set(f.pitch, f.yaw - Math.PI / 2, 0, 'YXZ');
+  camPos.copy(camera.position);
+  const fov = 72 + (f.fly ? clamp(Math.log2(Math.max(1, f.speed / 40)) * 4, 0, 18) : clamp(f.speed - FOOT_WALK, 0, 8) * 0.6);
+  if (Math.abs(camera.fov - fov) > 0.05) { camera.fov = damp(camera.fov, fov, 4, dt); camera.updateProjectionMatrix(); }
+}
+
 /* ---------------- input ---------------- */
 const keys = new Set();
 const pressed = new Set();
@@ -1355,19 +1474,32 @@ window.addEventListener('keydown', (e) => {
   if (e.target && (e.target.tagName === 'INPUT' || e.target.tagName === 'SELECT')) return;
   if (!keys.has(e.code)) pressed.add(e.code);
   keys.add(e.code);
-  if (['Space', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(e.code)) e.preventDefault();
+  if (['Space', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(e.code) || (FOOT.fly && e.code.startsWith('Control'))) e.preventDefault();
 });
 window.addEventListener('keyup', (e) => keys.delete(e.code));
 window.addEventListener('blur', () => keys.clear());
 let dragging = false, lastMX = 0, lastMY = 0;
-canvas.addEventListener('mousedown', (e) => { dragging = true; lastMX = e.clientX; lastMY = e.clientY; audio.init(); });
+canvas.addEventListener('mousedown', (e) => { dragging = true; lastMX = e.clientX; lastMY = e.clientY; audio.init(); if (FOOT.on && G.state === 'drive' && !G.paused) lockPointer(); });
 window.addEventListener('mouseup', () => dragging = false);
 window.addEventListener('mousemove', (e) => {
+  if (FOOT.on && document.pointerLockElement === canvas) {
+    FOOT.yaw -= e.movementX * 0.0024; FOOT.pitch = clamp(FOOT.pitch - e.movementY * 0.0024, -1.5, 1.5); return;
+  }
   if (!dragging) return;
+  if (FOOT.on) { FOOT.yaw -= (e.clientX - lastMX) * 0.005; FOOT.pitch = clamp(FOOT.pitch - (e.clientY - lastMY) * 0.005, -1.5, 1.5); lastMX = e.clientX; lastMY = e.clientY; return; }
   camYaw -= (e.clientX - lastMX) * 0.006; camPitch = clamp(camPitch + (e.clientY - lastMY) * 0.004, -0.3, 1.2);
   lastMX = e.clientX; lastMY = e.clientY; lookIdle = 0;
 });
-canvas.addEventListener('wheel', (e) => { camDist = clamp(camDist * (e.deltaY > 0 ? 1.1 : 0.9), 4.5, 30); }, { passive: true });
+canvas.addEventListener('wheel', (e) => {
+  if (FOOT.on) {
+    if (!FOOT.fly) return;
+    FOOT.flySpeed = clamp(FOOT.flySpeed * (e.deltaY > 0 ? 1 / 1.25 : 1.25), 2, 3000);
+    const kmh = FOOT.flySpeed * (SET.units === 'mph' ? 2.237 : 3.6);
+    toast('Fly speed ' + Math.round(kmh) + (SET.units === 'mph' ? ' mph' : ' km/h'), '', 900);
+    return;
+  }
+  camDist = clamp(camDist * (e.deltaY > 0 ? 1.1 : 0.9), 4.5, 30);
+}, { passive: true });
 const ctlS = { steer: 0 };
 function readControls(dt) {
   let thr = 0, brk = 0, steer = 0, hb = 0;
@@ -1395,6 +1527,8 @@ function readControls(dt) {
     if (p.buttons[9] && p.buttons[9].pressed && !p._s) pressed.add('Escape'); p._s = p.buttons[9] && p.buttons[9].pressed;
     if (p.buttons[8] && p.buttons[8].pressed && !p._b) pressed.add('KeyM'); p._b = p.buttons[8] && p.buttons[8].pressed;
     if (p.buttons[1] && p.buttons[1].pressed && !p._pw) pressed.add('KeyQ'); p._pw = p.buttons[1] && p.buttons[1].pressed;
+    if (p.buttons[11] && p.buttons[11].pressed && !p._ex) pressed.add('KeyX'); p._ex = p.buttons[11] && p.buttons[11].pressed;
+    if (p.buttons[10] && p.buttons[10].pressed && !p._fl) pressed.add('KeyZ'); p._fl = p.buttons[10] && p.buttons[10].pressed;
   }
   return { thr, brk, steer: st, hb };
 }
@@ -1568,7 +1702,7 @@ function updateAtmosphere(dt) {
   const ld = useSun ? s : moon;
   sun.color.setRGB(useSun ? sunCol.x : 0.5, useSun ? sunCol.y : 0.58, useSun ? sunCol.z : 0.8);
   sun.intensity = useSun ? 2.2 * sstep(-0.04, 0.08, e) : 0.25 * night;
-  const tp = truck.pos;
+  const tp = focus();
   const snap = 2 * SH / (Q.shadow || 512);
   const cx = Math.round(tp.x / snap) * snap, cz = Math.round(tp.z / snap) * snap;
   sun.target.position.set(cx, tp.y, cz);
@@ -1621,8 +1755,8 @@ function addFuel(l, got) {
 }
 function hashStr(s) { let h = 0; for (let i = 0; i < s.length; i++) h = (h * 31 + s.charCodeAt(i)) | 0; return h; }
 function findInteraction() {
-  const wx = wxOf(truck.pos.x), wy = wyOf(truck.pos.z);
-  if (truck.speed > 1.5) return null;
+  const P = focus(), wx = wxOf(P.x), wy = wyOf(P.z);
+  if (FOOT.on ? FOOT.fly : truck.speed > 1.5) return null;
   let best = null, bd = 1e9;
   for (const s of LOOT.values()) {
     const d = Math.hypot(s.x - wx, s.y - wy);
@@ -1632,10 +1766,10 @@ function findInteraction() {
   if (best) return { kind: 'loot', spot: best, label: looted.has(best.id) ? null : ({ wreck: 'Search the wreck', house: 'Search the husk', pump: 'Work the hand pump', raider: 'Strip the raider buggy' })[best.kind] };
   // water: lakes and rivers (not the sea)
   const reg = C.regionAt(wx, wy);
-  if (reg.ocean > 0.4 && Math.abs(truck.pos.y) < 8) return { kind: 'sea', label: null, note: 'Sea water. Not drinkable.' };
+  if (reg.ocean > 0.4 && Math.abs(P.y) < 8) return { kind: 'sea', label: null, note: 'Sea water. Not drinkable.' };
   if (reg.lake > 0.25) return { kind: 'water', label: 'Collect and boil water' };
   const rv = C.gather(wx - 1, wy - 1, wx + 1, wy + 1, 70, 1, 1);
-  if (rv.n && C.nearestSeg(rv, wx, wy, 60) >= 0 && truck.pos.y - C.NR.h < 6) return { kind: 'water', label: 'Collect and boil water' };
+  if (rv.n && C.nearestSeg(rv, wx, wy, 60) >= 0 && P.y - C.NR.h < 6) return { kind: 'water', label: 'Collect and boil water' };
   return null;
 }
 function survival(dt) {
@@ -1790,11 +1924,11 @@ const fmtDist = (m) => SET.units === 'mph' ? (m / 1609.34 < 10 ? (m / 1609.34).t
 const fmtElev = (m) => SET.units === 'mph' ? Math.round(m * 3.281).toLocaleString() + ' ft' : Math.round(m).toLocaleString() + ' m';
 let hudT = 0, regionT = 0, lastShield = '';
 function updateHUD(dt) {
-  const sp = truck.v.dot(truck.fwd || _v1.set(1, 0, 0));
+  const sp = FOOT.on ? FOOT.speed : truck.v.dot(truck.fwd || _v1.set(1, 0, 0));
   $('spd').textContent = Math.round(Math.abs(sp) * (SET.units === 'mph' ? 2.237 : 3.6));
   hudT -= dt; if (hudT > 0) return; hudT = 0.12;
   $('unit').textContent = SET.units === 'mph' ? 'mph' : 'km/h';
-  $('gear').textContent = !truck.engineOn ? '—' : truck.gear === 0 ? 'R' : truck.speed < 0.3 && truck.ctl.thr < 0.05 ? 'N' : truck.gear;
+  $('gear').textContent = FOOT.on ? (FOOT.fly ? 'FLY' : 'FOOT') : !truck.engineOn ? '—' : truck.gear === 0 ? 'R' : truck.speed < 0.3 && truck.ctl.thr < 0.05 ? 'N' : truck.gear;
   $('rpm').firstChild.style.width = clamp(truck.rpm / 6300 * 100, 0, 100) + '%';
   $('pow').classList.toggle('hide', !truck.boost);
   const meter = (id, v, max, txt) => { const el = $(id); el.querySelector('i').style.width = clamp(v / max * 100, 0, 100) + '%'; el.querySelector('span').textContent = txt; el.classList.toggle('low', v / max < 0.18); };
@@ -1803,7 +1937,7 @@ function updateHUD(dt) {
   const hh = Math.floor(G.time), mm = Math.floor((G.time - hh) * 60);
   $('clock').innerHTML = `<b>${((hh + 11) % 12 + 1)}:${String(mm).padStart(2, '0')} ${hh < 12 ? 'am' : 'pm'}</b>Day ${G.day} · ${G.weather.kind}`;
   $('odo').innerHTML = `<b>${fmtDist(G.odo)}</b> driven<br><b>${G.states.size}</b> ${G.states.size === 1 ? 'state' : 'states'} crossed`;
-  const wx = wxOf(truck.pos.x), wy = wyOf(truck.pos.z);
+  const FP = focus(), wx = wxOf(FP.x), wy = wyOf(FP.z);
   regionT -= 0.12;
   if (regionT <= 0) {
     regionT = 1.0;
@@ -1818,7 +1952,7 @@ function updateHUD(dt) {
       $('place').textContent = (d < p.r ? '' : (d < 3000 ? 'Near ' : fmtDist(d) + ' from ')) + p.name + (st ? ', ' + st : '');
       if (d < p.r && G.lastTown !== p.name) { G.lastTown = p.name; if (G.odo > 50) toast(p.name + (p.ham ? '' : ' · pop. ' + p.pop.toLocaleString() + ' (before)'), '', 3500); }
     }
-    $('elev').textContent = '· ' + fmtElev(truck.pos.y) + ' · ' + region.biome;
+    $('elev').textContent = '· ' + fmtElev(FP.y) + ' · ' + region.biome;
   }
   const rd = C.roadAt(wx, wy, 22);
   const [cls, txt] = rd ? shieldFor(rd.name, rd.cls) : ['sh3', 'OFF ROAD'];
@@ -1939,7 +2073,7 @@ function drawMap() {
   }
   if (G.waypoint) { const q = P(worldToN(G.waypoint[0], G.waypoint[1])); c.strokeStyle = '#e8a33a'; c.lineWidth = 3 * dpr; c.beginPath(); c.arc(q[0], q[1], 9 * dpr, 0, 7); c.stroke(); c.beginPath(); c.moveTo(q[0], q[1] - 16 * dpr); c.lineTo(q[0], q[1] + 16 * dpr); c.moveTo(q[0] - 16 * dpr, q[1]); c.lineTo(q[0] + 16 * dpr, q[1]); c.stroke(); }
   if (G.state === 'drive' || G.state === 'map') {
-    const wx = wxOf(truck.pos.x), wy = wyOf(truck.pos.z), q = P(worldToN(wx, wy));
+    const wx = wxOf(focus().x), wy = wyOf(focus().z), q = P(worldToN(wx, wy));
     truck.axes(); const a = Math.atan2(truck.fwd.x, -truck.fwd.z) + (region.conv || 0);
     c.save(); c.translate(q[0], q[1]); c.rotate(a); c.fillStyle = '#fff'; c.strokeStyle = '#111'; c.lineWidth = 2 * dpr;
     c.beginPath(); c.moveTo(0, -11 * dpr); c.lineTo(7 * dpr, 8 * dpr); c.lineTo(0, 4 * dpr); c.lineTo(-7 * dpr, 8 * dpr); c.closePath(); c.fill(); c.stroke(); c.restore();
@@ -1972,9 +2106,10 @@ mapC.addEventListener('wheel', (e) => {
   mapView.cx = u - (u - mapView.cx) * mapView.z / nz; mapView.cy = v - (v - mapView.cy) * mapView.z / nz; mapView.z = nz; drawMap();
 }, { passive: false });
 function openMap(open) {
+  if (open) unlockPointer();
   if (open) {
     G.state = 'map'; $('map').classList.remove('hide');
-    const [u, v] = worldToN(wxOf(truck.pos.x), wyOf(truck.pos.z)); mapView.cx = u; mapView.cy = v; mapView.z = Math.max(mapView.z, 3);
+    const [u, v] = worldToN(wxOf(focus().x), wyOf(focus().z)); mapView.cx = u; mapView.cy = v; mapView.z = Math.max(mapView.z, 3);
     drawMap();
   } else { G.state = 'drive'; $('map').classList.add('hide'); }
 }
@@ -2030,6 +2165,7 @@ let startSeq = 0;
    that spot. Otherwise: the nearest highway, then the real road there. */
 // offroad: put the truck exactly at (wx, wy) on the ground, facing the way it faced before
 async function startAt(wx, wy, keepState, yawOverride, hOverride, exact, offroad) {
+  if (FOOT.on) { FOOT.on = false; FOOT.fly = false; unlockPointer(); }
   const resume = keepState && hOverride != null;
   const here = () => ({ x: wx, y: wy, h: C.heightAt(wx, wy), yaw: truck.fwd ? Math.atan2(-truck.fwd.z, truck.fwd.x) : 0 });
   let rp = resume ? { x: wx, y: wy, h: hOverride, yaw: yawOverride } : offroad ? here() : nearestRoadPoint(wx, wy, true);
@@ -2120,6 +2256,7 @@ $('title').addEventListener('click', (e) => {
 /* ---------------- pause & settings ---------------- */
 function setPause(p) {
   G.paused = p; $('pause').classList.toggle('hide', !p);
+  if (p) unlockPointer();
   if (p) {
     $('stats').innerHTML = `<b>${fmtDist(G.odo)}</b> driven over <b>${G.day}</b> ${G.day === 1 ? 'day' : 'days'}.<br>States crossed: <b>${[...G.states].join(', ') || 'none yet'}</b>.<br>Places searched: <b>${looted.size}</b>.`;
     $('sUnits').value = SET.units; $('sQual').value = SET.qual; $('sTime').value = SET.time; $('sAssist').value = SET.assist; $('sRaid').value = SET.raid; $('sVol').value = SET.vol; $('sLive').value = SET.live; $('sRes').value = SET.dynres; $('sVegCol').value = SET.vegcol;
@@ -2152,7 +2289,7 @@ let last = performance.now(), acc = 0, saveT = 10, frameN = 0;
 const FIXED = 1 / 120;
 const wind = new THREE.Vector3(2, 0, 1);
 function lodUpdate() {
-  const wx = wxOf(truck.pos.x), wy = wyOf(truck.pos.z);
+  const P = focus(), wx = wxOf(P.x), wy = wyOf(P.z);
   if (Math.hypot(wx - lastLodPos.x, wy - lastLodPos.y) > 24 || lodDirty) {
     if (Math.hypot(wx - lastLodPos.x, wy - lastLodPos.y) > 24) { computeDesired(wx, wy); lastLodPos = { x: wx, y: wy }; liveEvict(); }
     lodDirty = false;
@@ -2194,9 +2331,11 @@ function frame(now) {
   if (frameN % 4 === 0) updateVegLod();
   const wx = wxOf(truck.pos.x), wy = wyOf(truck.pos.z);
   if (G.state === 'drive' && !G.paused) {
-    if (pressed.has('KeyC')) { camMode = (camMode + 1) % 4; cineT = 0; toast(['Chase camera', 'Far chase camera', 'Hood camera', 'Roadside camera'][camMode], '', 1200); }
+    if (pressed.has('KeyC') && !FOOT.on) { camMode = (camMode + 1) % 4; cineT = 0; toast(['Chase camera', 'Far chase camera', 'Hood camera', 'Roadside camera'][camMode], '', 1200); }
     if (pressed.has('KeyL')) { lightsOn = !lightsOn; }
-    if (pressed.has('KeyQ')) { truck.boost = !truck.boost; toast(truck.boost ? 'Power mode on' : 'Power mode off', '', 1400); }
+    if (pressed.has('KeyQ') && !FOOT.on) { truck.boost = !truck.boost; toast(truck.boost ? 'Power mode on' : 'Power mode off', '', 1400); }
+    if (pressed.has('KeyX')) toggleFoot();
+    if (pressed.has('KeyZ')) toggleFly();
     if (pressed.has('KeyP')) $('hud').classList.toggle('off');
     if (pressed.has('KeyH')) audio.thump(3);
     if (pressed.has('KeyN')) {
@@ -2206,18 +2345,30 @@ function frame(now) {
       toast(audio.radioOn ? '♪ ' + audio.stations[audio.station].name : 'Radio off', '', 2000);
     }
     useItems();
-    truck.ctl = readControls(dt);
-    if (!truck.engineOn) truck.ctl.thr = 0;
-    refreshCarRoads(wx, wy);
+    // on foot: the truck waits on its handbrake; its physics only run while the player is near
+    // (road data is gathered around the player then, so bridges and roads stay solid underfoot)
+    let truckLive = true;
+    if (FOOT.on) {
+      truck.ctl = { thr: 0, brk: 0, steer: 0, hb: 1 };
+      updateFoot(dt);
+      refreshCarRoads(wxOf(FOOT.pos.x), wyOf(FOOT.pos.z));
+      truckLive = Math.hypot(FOOT.pos.x - truck.pos.x, FOOT.pos.z - truck.pos.z) < 45;
+      if (!truckLive) truck.v.set(0, 0, 0), truck.w.set(0, 0, 0);
+    } else {
+      truck.ctl = readControls(dt);
+      if (!truck.engineOn) truck.ctl.thr = 0;
+      refreshCarRoads(wx, wy);
+    }
     truck.surfCache = C.surfaceAt(wx, wy, truck.pos.y);
     if (truck.surfCache !== 3 && region.rough > 0.5 && (truck.up && truck.up.y < 0.9)) truck.surfCache = 1;
     acc += dt; let steps = 0;
     while (acc >= FIXED && steps < 8) {
       for (const v of vehicles) {
         if (v !== truck) { const vx = wxOf(v.pos.x), vy = wyOf(v.pos.z); v.surfCache = 1; }
+        else if (!truckLive) continue;
         v.step(FIXED);
       }
-      const hit = collideObstacles(truck); if (hit > 4) truck.impact = Math.max(truck.impact, hit);
+      const hit = truckLive ? collideObstacles(truck) : 0; if (hit > 4) truck.impact = Math.max(truck.impact, hit);
       for (const v of vehicles) if (v.ai) {
         collideObstacles(v);
         const h = collideCars(truck, v);
@@ -2232,8 +2383,9 @@ function frame(now) {
     // time
     G.time += dt * SET.time / 3600;
     if (G.time >= 24) { G.time -= 24; G.day++; }
-    // floating origin
-    if (Math.abs(truck.pos.x) > 2500 || Math.abs(truck.pos.z) > 2500) rebase(Math.round(wx / 1000) * 1000, Math.round(wy / 1000) * 1000);
+    // floating origin (follows the player on foot)
+    const fp = focus();
+    if (Math.abs(fp.x) > 2500 || Math.abs(fp.z) > 2500) rebase(Math.round(wxOf(fp.x) / 1000) * 1000, Math.round(wyOf(fp.z) / 1000) * 1000);
     if (truck.pos.y < -500) { const h = ground(truck.pos.x, truck.pos.z).h; truck.place(truck.pos.x, h + 2, truck.pos.z, 0); }
     if ((saveT -= dt) <= 0) { saveT = 10; saveGame(); }
   }
@@ -2276,8 +2428,9 @@ function frame(now) {
   particles.mat.uniforms.uScale.value = window.innerHeight * 0.5 / Math.tan(camera.fov * Math.PI / 360) * DR.scale; // point size is in buffer pixels
   if (G.state === 'drive' || G.state === 'loading' || G.state === 'map') {
     if (!G.paused) updateAtmosphere(dt);
-    updateCamera(dt, truck);
-    U.uFogBase.value = lerp(U.uFogBase.value, gq.h - 150, 0.02);
+    if (FOOT.on && G.state === 'drive') updateFootCamera(dt); else updateCamera(dt, truck);
+    const fq = FOOT.on ? ground(FOOT.pos.x, FOOT.pos.z).h : gq.h;
+    U.uFogBase.value = lerp(U.uFogBase.value, fq - 150, 0.02);
     audio.update(truck, dt, offroad);
     audio.radio(dt);
     if (G.state === 'drive') updateHUD(dt);
@@ -2317,7 +2470,7 @@ function frame(now) {
     }
     $('loading').classList.add('hide');
     buildTitle(store.get('save', null));
-    window.__dl = { openMap, mapView, drawMap, MT, raid: () => spawnRaider(), frameSim: (secs) => { for (let i = 0; i < secs * 30; i++) { updateRaiders(1 / 30); for (let k = 0; k < 4; k++) { for (const v of vehicles) v.step(FIXED); for (const v of vehicles) if (v.ai) { collideObstacles(v); collideCars(truck, v); } } } return vehicles.map(v => v.ai ? [+v.pos.distanceTo(truck.pos).toFixed(1), +v.speed.toFixed(1), v.hp, !!v.dead] : 'truck'); }, snap: () => { camInit = false; for (let i = 0; i < 90; i++) updateCamera(1 / 30, truck); lodDirty = true; lodUpdate(); }, sim: (secs, ctl) => { const out = []; const n = Math.round(secs / FIXED); for (let i = 0; i < n; i++) { const wx = wxOf(truck.pos.x), wy = wyOf(truck.pos.z); refreshCarRoads(wx, wy); if (i % 60 === 0) { truck.surfCache = C.surfaceAt(wx, wy, truck.pos.y); lodUpdate(); } truck.ctl = Object.assign({ thr: 0, brk: 0, steer: 0, hb: 0 }, typeof ctl === 'function' ? ctl(i * FIXED, truck) : ctl); truck.step(FIXED); collideObstacles(truck); if (Math.abs(truck.pos.x) > 2500 || Math.abs(truck.pos.z) > 2500) rebase(Math.round(wxOf(truck.pos.x) / 1000) * 1000, Math.round(wyOf(truck.pos.z) / 1000) * 1000); if (i % 120 === 0) out.push([+(i * FIXED).toFixed(1), +truck.speed.toFixed(1), truck.gear, Math.round(truck.rpm), +truck.up.y.toFixed(2), GQ.road ? 1 : 0, +(truck.pos.y - ground(truck.pos.x, truck.pos.z).h).toFixed(2)]); } return out; }, G, truck, C, NODES, scene, renderer, camera, startAt, STARTS, U, vehicles, setCam: (m) => { camMode = m; }, ground, wxOf, wyOf, region: () => region };
+    window.__dl = { openMap, mapView, drawMap, MT, raid: () => spawnRaider(), frameSim: (secs) => { for (let i = 0; i < secs * 30; i++) { updateRaiders(1 / 30); for (let k = 0; k < 4; k++) { for (const v of vehicles) v.step(FIXED); for (const v of vehicles) if (v.ai) { collideObstacles(v); collideCars(truck, v); } } } return vehicles.map(v => v.ai ? [+v.pos.distanceTo(truck.pos).toFixed(1), +v.speed.toFixed(1), v.hp, !!v.dead] : 'truck'); }, snap: () => { camInit = false; for (let i = 0; i < 90; i++) updateCamera(1 / 30, truck); lodDirty = true; lodUpdate(); }, sim: (secs, ctl) => { const out = []; const n = Math.round(secs / FIXED); for (let i = 0; i < n; i++) { const wx = wxOf(truck.pos.x), wy = wyOf(truck.pos.z); refreshCarRoads(wx, wy); if (i % 60 === 0) { truck.surfCache = C.surfaceAt(wx, wy, truck.pos.y); lodUpdate(); } truck.ctl = Object.assign({ thr: 0, brk: 0, steer: 0, hb: 0 }, typeof ctl === 'function' ? ctl(i * FIXED, truck) : ctl); truck.step(FIXED); collideObstacles(truck); if (Math.abs(truck.pos.x) > 2500 || Math.abs(truck.pos.z) > 2500) rebase(Math.round(wxOf(truck.pos.x) / 1000) * 1000, Math.round(wyOf(truck.pos.z) / 1000) * 1000); if (i % 120 === 0) out.push([+(i * FIXED).toFixed(1), +truck.speed.toFixed(1), truck.gear, Math.round(truck.rpm), +truck.up.y.toFixed(2), GQ.road ? 1 : 0, +(truck.pos.y - ground(truck.pos.x, truck.pos.z).h).toFixed(2)]); } return out; }, G, truck, C, NODES, scene, renderer, camera, startAt, STARTS, U, vehicles, setCam: (m) => { camMode = m; }, ground, wxOf, wyOf, region: () => region, FOOT, updateFoot, toggleFoot, toggleFly, keys, pressed, findInteraction, OBST };
     requestAnimationFrame(frame);
   } catch (e) {
     console.error(e);

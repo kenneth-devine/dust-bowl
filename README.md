@@ -71,7 +71,7 @@ Key ideas:
 
 ## Controls
 
-W A S D / arrows drive · Space handbrake · Q power mode · E search / collect water · F jerry can · G drink · V repair · R recover · C camera · L lights · N radio · M atlas · P hide HUD · Esc pause. Gamepad supported (B toggles power mode). In the atlas (M), click to set a waypoint, then drop the truck at the nearest road or exactly at the waypoint for off-road exploring. Settings can turn off collisions with trees and rocks.
+W A S D / arrows drive · Space handbrake · Q power mode · X get out / in (on foot: first person, Shift run, Space jump, E search) · Z fly (noclip; mouse wheel sets speed up to 3 km/s, Space up, Ctrl down) · E search / collect water · F jerry can · G drink · V repair · R recover · C camera · L lights · N radio · M atlas · P hide HUD · Esc pause. Gamepad supported (B toggles power mode). In the atlas (M), click to set a waypoint, then drop the truck at the nearest road or exactly at the waypoint for off-road exploring. Settings can turn off collisions with trees and rocks.
 
 ## Testing
 
