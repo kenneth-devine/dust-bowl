@@ -53,6 +53,29 @@ for (const [k, [lo, la]] of Object.entries(spots)) {
 }
 
 /* ---------------- 2. live, offline (synthetic tiles) ---------------- */
+log('\nroad surface under the wheels');
+{ // physics (roadUnder) must follow the drawn surface (nearest segment) on a grade: no 10 m staircase
+  let worst = 0, steps = 0, grade = 0;
+  for (const [lo, la] of [spots.glenwood, spots.flagstaff, spots.ely, spots.loneliest]) {
+    const [qx, qy] = C.fwd(lo, la), r = C.roadAt(qx, qy, 3000); if (!r) continue;
+    const L = C.lineById(r.line), d = C.dense(L); let prev = NaN;
+    for (let i = Math.max(1, r.i - 60); i < Math.min(d.n - 2, r.i + 60); i++) for (let f = 0; f < 0.99; f += 0.1) {
+      const off = L.cls === 0 ? 7 : 1.8;   // in the right-hand lane (interstates: beside the median)
+      const x = d.x[i] + (d.x[i + 1] - d.x[i]) * f + d.ty[i] * off, y = d.y[i] + (d.y[i + 1] - d.y[i]) * f - d.tx[i] * off;
+      const seg = C.gather(x - 1, y - 1, x + 1, y + 1, 30, 0, 1);
+      if (C.nearestSeg(seg, x, y, 30) < 0) { prev = NaN; continue; }
+      const k = C.NR.k, hn = C.NR.h, g = Math.abs(seg.hb[k] - seg.ha[k]) / (Math.hypot(seg.bx[k] - seg.ax[k], seg.by[k] - seg.ay[k]) || 1);
+      grade = Math.max(grade, g);
+      if (C.roadUnder(seg, x, y, 1e9) < 0) { prev = NaN; continue; }
+      worst = Math.max(worst, Math.abs(C.NR.h - hn));
+      if (prev === prev && Math.abs(C.NR.h - prev) > g * 1.2 + 0.02) steps++;
+      prev = C.NR.h;
+    }
+  }
+  log('  steepest grade ' + (grade * 100).toFixed(1) + '%, physics vs drawn surface max ' + worst.toFixed(3) + ' m, steps ' + steps);
+  check(grade > 0.03 && worst < 0.01 && steps === 0, 'road under the wheels has no steps on a grade');
+}
+
 log('\nlive data (synthetic tiles)');
 C.setLive(true);
 const D2R = Math.PI / 180, lon0 = -114.89, lat0 = 39.25;

@@ -23,7 +23,7 @@ real elevation (AWS Terrain Tiles, ~15–30 m), real roads including dirt tracks
 | Layer | Source | Resolution | Notes |
 |---|---|---|---|
 | Relief | AWS Terrain Tiles (Terrarium PNG; USGS 3DEP, SRTM, ETOPO1 …) | z13 ≈ 15 m near you, coarser zooms for far LODs | Bare-earth DEM, so roads sit on their real grades and bridges span real valleys. Procedural detail shrinks to wheel-scale lumps. |
-| Roads | OpenStreetMap (OpenMapTiles schema, OpenFreeMap z14/z13 tiles) | exact | Interstates as two one-way carriageways, highways, streets, dirt tracks. Road height = DEM smoothed over ~20 m; bridges run straight between their abutments; names and shields from route refs. |
+| Roads | OpenStreetMap (OpenMapTiles schema, OpenFreeMap z14/z13 tiles) | exact | Interstates as two one-way carriageways, highways, streets, dirt tracks. Road height = DEM smoothed over ~40 m (without the procedural lumps); bridges run straight between their abutments; names and shields from route refs. |
 | Buildings | OSM footprints | exact | Each footprint becomes a husk on its minimum-area rectangle, mapped height where known. |
 | Fuel stations | OSM `amenity=fuel` | exact | Pump canopy beside the nearest road. |
 
@@ -65,16 +65,19 @@ Key ideas:
 - **Floating origin.** The scene re-centres every 2.5 km, so float32 precision holds anywhere on the continent. Shader noise uses a world offset modulo 8192 m, so textures stay continuous across re-centres.
 - **Live tiles, deterministic nodes.** The fetcher worker decodes each tile once; the main thread installs it into its own core and every build worker in the same order. A node is queued until every tile it needs (`C.liveNeeds`) is loaded or has failed, so all cores build identical meshes. Failed tiles fall back to the baked data.
 - **Physics on the rendered mesh.** Level-0 nodes return their height grid. The truck samples the same triangles that are drawn, plus the road profile for the paved surface and bridge decks.
-- **Truck.** Raycast suspension, Pacejka-style lateral grip with fall-off past the peak (so it slides), friction circle (power oversteer), handbrake, AWD with rear bias, 6-speed auto, surface grip (asphalt, dirt, sand, snow, grass), drift assist (counter-steer by body slip angle), body-ground contact for rollovers.
-- **Atmosphere.** Physically-flavoured sky (sun, moon, stars, Milky Way haze, clouds), height fog with sun inscattering on every material, PMREM environment from the sky, weather states (clear, haze, cloudy, overcast, mist, dust storm), day/night with real sun position for the latitude.
+- **Truck.** Raycast suspension (damper speed capped, so steps jolt but do not launch), Pacejka-style lateral grip with a gentle fall-off past the peak (slides stay slides), friction circle, traction control, handbrake, AWD 40/60, 6-speed auto, power mode (Q: 2.3× torque), surface grip with separate forward and sideways grip (asphalt, dirt, sand, snow, grass). Arcade stability in `Vehicle.stabilize()`: a slide limiter (~22° body slip, ~66° on the handbrake), gentle yaw help toward the steering, roll damping, and tyre forces applied low so the truck does not tip in corners. Roads that meet at grade blend their heights.
+- **Vegetation LOD.** Level-0 nodes hold each plant type twice over the same instance buffers: full meshes (with shadows) within 90–260 m of the camera by quality, ~3.5× lighter mid meshes beyond. Levels 1–2 use far meshes; level 3+ has none.
+- **Atmosphere.** Sky and volumetric cumulus are ray-marched into a cubemap, one face per frame (`GL_CLOUDS`); the dome adds sun, moon and stars through the cloud transmittance, and the cube feeds the PMREM environment. Palette keyframes by sun height (`SKYK`: deep blue day, golden hour, furnace sunset, blood-red and violet dusk), weather by biome (`WODDS`: Pacific Northwest mist and rain, desert haze and dust, plains cumulus) with fog moods (`MOOD`: teal mist, amber haze), rain streaks, height fog with the sun glowing through it, day/night with real sun position for the latitude.
+- **Post.** The scene renders into a half-float target with MSAA; one pass does light shafts, radial speed blur, ACES, saturation/vibrance, S-curve, split toning, vignette and dither (`postMat`, values set in `updateAtmosphere`). Very low skips it. Speed also widens the FOV, pulls the camera back, shakes it and draws wind streaks.
 
 ## Controls
 
-W A S D / arrows drive · Space handbrake · E search / collect water · F jerry can · G drink · V repair · R recover · C camera · L lights · N radio · M atlas · P hide HUD · Esc pause. Gamepad supported.
+W A S D / arrows drive · Space handbrake · Q power mode · X get out / in (on foot: first person, Shift run, Space jump, E search) · Z fly (noclip; mouse wheel sets speed up to 3 km/s, Space up, Ctrl down) · E search / collect water · F jerry can · G drink · V repair · R recover · C camera · L lights · N radio · M atlas · P hide HUD · Esc pause. Gamepad supported (B toggles power mode). In the atlas (M), click to set a waypoint, then drop the truck at the nearest road or exactly at the waypoint for off-road exploring. Settings can turn off collisions with trees and rocks.
 
 ## Testing
 
-- `node test_core.js` – builds nodes at known places and prints timings and counts, then runs offline checks of the live path with synthetic tiles (bridge across a tile cut, determinism, overpass physics). Without Node, on macOS: `jsc test_core.js -- <dir with dem.bin layers.bin lines.bin>` (`jsc` lives in `/System/Library/Frameworks/JavaScriptCore.framework/Versions/Current/Helpers/`).
+- `node test_core.js` – builds nodes at known places and prints timings and counts, checks that the road surface under the wheels has no steps on grades, then runs offline checks of the live path with synthetic tiles (bridge across a tile cut, determinism, overpass physics). Without Node, on macOS: `jsc test_core.js -- <dir with dem.bin layers.bin lines.bin>` (`jsc` lives in `/System/Library/Frameworks/JavaScriptCore.framework/Versions/Current/Helpers/`).
+- `python3 tools/handling.py [lon,lat] [tests]` – handling manoeuvres (spins, flips, handbrake, top speed, climbs). `python3 tools/ride.py "lon,lat;…"` – ride comfort on real roads.
 - `python3 tools/cdp.py look <lon,lat> <out.png> [--sim s] [--cam c] [--hour h] [--clear 1] [--live 0|1]` – screenshot after a scripted drive. Python standard library only, drives Chrome over the DevTools protocol (no Node needed). `CHROME_ARGS` passes extra flags, e.g. a host-resolver rule to test offline fallback.
 
 `tools/` also has the original puppeteer-core scripts:
@@ -91,6 +94,6 @@ W A S D / arrows drive · Space handbrake · E search / collect water · F jerry
 - Tunnels are driven over the top of the mountain (no terrain holes yet).
 - Bridges longer than 1.2 km are elevated over water but otherwise follow the DEM away from their ends.
 - Where some tiles failed to download, the baked map shows through with visible seams.
-- Heavy scenes reach 2–4 M triangles. Use Low quality on integrated GPUs.
+- Dense forests reach ~1.5 M triangles on Medium (shadow pass included). On integrated GPUs use Low or Very low (no shadows, no post pass, smallest cloud cubemap). Resolution → Auto lowers the render scale (down to 60%) when the frame rate falls below ~42 fps.
 
 See `CLAUDE.md` for the roadmap to full-resolution live data.

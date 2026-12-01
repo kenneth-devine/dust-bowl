@@ -433,15 +433,18 @@ const RIVW = [0, 9, 22, 60];        // river half width by class
 C.RW = RW; C.RFLAT = RFLAT; C.RIVW = RIVW;
 C.PAVED = (cls) => cls !== 4;
 
-/* live road surface height at a point: the bare-earth DEM smoothed over ~20 m.
-   Pointwise, so two tiles that share a cut point agree on its height. */
+/* live road surface height at a point: the bare-earth DEM smoothed over ~40 m.
+   Pointwise, so two tiles that share a cut point, and two roads that meet, agree on its height.
+   Uses the DEM only (S.dem), not natural()'s procedural lumps: those are up to ±0.7 m over ~20-60 m
+   in rough country, the wavelengths that rock a car's suspension at road speed. */
 const RING = [];
 for (let a = 0; a < 6; a++) RING.push([Math.cos(a * Math.PI / 3) * 9, Math.sin(a * Math.PI / 3) * 9, 1]);
+for (let a = 0; a < 6; a++) RING.push([Math.cos((a + 0.5) * Math.PI / 3) * 20, Math.sin((a + 0.5) * Math.PI / 3) * 20, 0.6]);
 RING.push([0, 0, 2]); // centre last: leaves S describing the point itself
 function roadF(x, y) {
   const z0 = ZQ; ZQ = ZROAD;
   let s = 0, w = 0;
-  for (const [ox, oy, wt] of RING) { s += natural(x + ox, y + oy) * wt; w += wt; }
+  for (const [ox, oy, wt] of RING) { natural(x + ox, y + oy); s += S.dem * wt; w += wt; }
   ZQ = z0;
   let h = s / w;
   if (S.water > -1e8 && S.ocean > 0.5) h = Math.max(h, S.water + 0.8);
@@ -671,10 +674,24 @@ C.heightAt = function (x, y) {
 };
 
 /* drivable road surface under a point: the highest deck at or below yMax
-   (so a car under an overpass stays on the lower road) */
+   (so a car under an overpass stays on the lower road). Each line counts once, with its
+   NEAREST segment (the one the ribbon draws there): the next segment's clamped end point is
+   also within the road width, and on a grade it is higher or lower than the surface, which
+   made a 10 m staircase under the wheels on every hill. Segments of a line are contiguous
+   in seg (gather adds them line by line). */
+const RU_H = [], RU_M = [];
 C.roadUnder = function (seg, px, py, yMax) {
-  NR.k = -1; let best = -1e9;
+  NR.k = -1; let best = -1e9, nc = 0;
+  let line = -1, lk = -1, ld = 1e9, lt = 0, lside = 0;
+  const flush = () => {
+    if (lk < 0) return;
+    const h = mix(seg.ha[lk], seg.hb[lk], lt);
+    if (h > yMax) return;
+    RU_H[nc] = h; RU_M[nc] = RW[seg.cls[lk]] + 0.4 - ld; nc++;   // height, depth inside the road edge
+    if (h > best) { best = h; NR.k = lk; NR.d = ld; NR.t = lt; NR.h = h; NR.side = lside; }
+  };
   for (let k = 0; k < seg.n; k++) {
+    if (seg.line[k] !== line) { flush(); line = seg.line[k]; lk = -1; ld = 1e9; }
     const cls = seg.cls[k], w = RW[cls] + 0.4;
     const ax = seg.ax[k], ay = seg.ay[k], ex = seg.bx[k] - ax, ey = seg.by[k] - ay;
     const qx = px - ax, qy = py - ay;
@@ -682,10 +699,17 @@ C.roadUnder = function (seg, px, py, yMax) {
     const ll = ex * ex + ey * ey;
     let t = ll > 0 ? (qx * ex + qy * ey) / ll : 0; t = t < 0 ? 0 : t > 1 ? 1 : t;
     const dx = qx - ex * t, dy = qy - ey * t, dist = Math.sqrt(dx * dx + dy * dy);
-    if (dist >= w || (cls === 0 && dist < 3.6)) continue;
-    const h = mix(seg.ha[k], seg.hb[k], t);
-    if (h > yMax || h <= best) continue;
-    best = h; NR.k = k; NR.d = dist; NR.t = t; NR.h = h; NR.side = ex * qy - ey * qx > 0 ? 1 : -1;
+    if (dist >= w || (cls === 0 && dist < 3.6) || dist >= ld) continue;
+    lk = k; ld = dist; lt = t; lside = ex * qy - ey * qx > 0 ? 1 : -1;
+  }
+  flush();
+  // roads that meet at grade (within 2 m: not an overpass) rarely agree on their height (baked
+  // profiles are smoothed line by line): blend them by how far inside each road the point is,
+  // so a junction is a ramp, not a step. A road fades in from its edge over 6 m.
+  if (nc > 1) {
+    let sw = 0, sh = 0;
+    for (let i = 0; i < nc; i++) if (best - RU_H[i] < 2) { const w = clamp(RU_M[i] / 6, 0, 1); sw += w; sh += w * RU_H[i]; }
+    if (sw > 1e-6) NR.h = sh / sw;
   }
   return NR.k;
 };

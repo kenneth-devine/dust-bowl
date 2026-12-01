@@ -15,25 +15,37 @@ const store = {
   get(k, d) { try { const v = localStorage.getItem('dustline_' + k); return v == null ? d : JSON.parse(v); } catch (e) { return d; } },
   set(k, v) { try { localStorage.setItem('dustline_' + k, JSON.stringify(v)); } catch (e) { } }
 };
-const SET = Object.assign({ units: 'mph', qual: 1, time: 30, assist: 1, raid: 1, vol: 0.7, live: 1 }, store.get('settings', {}));
+const SET = Object.assign({ units: 'mph', qual: 1, time: 30, assist: 1, raid: 1, vol: 0.7, live: 1, dynres: 1, vegcol: 1 }, store.get('settings', {}));
+// near: L0 vegetation within this distance (m) of the camera uses full-detail meshes and casts shadows,
+// the rest of L0 uses the mid meshes. thin: share of small vegetation (shrubs, rocks, dead trees) kept.
+// clouds: sky noise octaves. Index 3 (Very low) is listed first in the menu; indices stay stable for saves.
+// post: HDR target + grading pass (msaa: its samples). cloudRes / cloudSteps: sky cubemap face size and
+// ray-march steps of the cloud shader (one face is redrawn per frame). shafts: light shafts in the post pass.
 const QUAL = [
-  { radius: 42000, lodk: 0.95, shadow: 1024, dpr: 1, veg: 0.6 },
-  { radius: 72000, lodk: 1.15, shadow: 2048, dpr: 1.5, veg: 1 },
-  { radius: 110000, lodk: 1.4, shadow: 4096, dpr: 2, veg: 1 }
+  { radius: 42000, lodk: 0.95, shadow: 1024, dpr: 1, veg: 0.6, near: 120, thin: 0.6, clouds: 4, post: 1, msaa: 2, cloudRes: 160, cloudSteps: 12, shafts: 0 },
+  { radius: 72000, lodk: 1.15, shadow: 2048, dpr: 1.5, veg: 1, near: 170, thin: 1, clouds: 5, post: 1, msaa: 4, cloudRes: 320, cloudSteps: 18, shafts: 1 },
+  { radius: 110000, lodk: 1.4, shadow: 4096, dpr: 2, veg: 1, near: 260, thin: 1, clouds: 5, post: 1, msaa: 4, cloudRes: 384, cloudSteps: 26, shafts: 1 },
+  { radius: 42000, lodk: 0.8, shadow: 0, dpr: 1, veg: 0.5, near: 90, thin: 0.4, clouds: 3, post: 0, msaa: 0, cloudRes: 96, cloudSteps: 8, shafts: 0 }
 ];
+if (!QUAL[SET.qual]) SET.qual = 1;
 let Q = QUAL[SET.qual];
 
 /* ---------------- renderer ---------------- */
 const canvas = $('gl');
-const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, logarithmicDepthBuffer: true, powerPreference: 'high-performance' });
+// The scene renders into an HDR target with its own MSAA (see POST), so the canvas needs none.
+// Very low (no post pass) renders straight to the canvas without anti-aliasing.
+const renderer = new THREE.WebGLRenderer({ canvas, antialias: false, logarithmicDepthBuffer: true, powerPreference: 'high-performance' });
 renderer.toneMapping = THREE.ACESFilmicToneMapping;
 renderer.toneMappingExposure = 0.92;
 renderer.shadowMap.enabled = true;
-renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+renderer.shadowMap.type = SET.qual >= 1 ? THREE.PCFSoftShadowMap : THREE.PCFShadowMap;
 const scene = new THREE.Scene();
 const camera = new THREE.PerspectiveCamera(62, 1, 0.3, 200000);
+// dynamic resolution: scale (<= 1) on top of the quality's pixel ratio, see dynRes()
+const DR = { scale: 1, sum: 0, n: 0, good: 0, lock: 0 };
+const DR_MIN = 0.6;
 function resize() {
-  renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, Q.dpr));
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, Q.dpr) * DR.scale);
   renderer.setSize(window.innerWidth, window.innerHeight, false);
   camera.aspect = window.innerWidth / window.innerHeight; camera.updateProjectionMatrix();
 }
@@ -48,7 +60,10 @@ const U = {
   uDustCol: { value: new THREE.Vector3(0.5, 0.38, 0.26) },
   uFogDen: { value: 2e-5 }, uFogFall: { value: 0.0012 }, uFogBase: { value: 0 },
   uDust: { value: 0 }, uTime: { value: 0 }, uOrg: { value: new THREE.Vector2() },
-  uCloud: { value: 0.35 }, uNight: { value: 0 }, uMoonDir: { value: new THREE.Vector3(0, 1, 0) }
+  uCloud: { value: 0.35 }, uNight: { value: 0 }, uMoonDir: { value: new THREE.Vector3(0, 1, 0) },
+  // fog mood: tint colour and amount (teal mist in the Pacific Northwest, amber desert haze ...),
+  // and how strongly the sun glows through it (light piercing the mist)
+  uFogTint: { value: new THREE.Vector3(0.3, 0.45, 0.45) }, uFogTintAmt: { value: 0 }, uMistGlow: { value: 0.2 }
 };
 const GL_NOISE = `
 float h21(vec2 p){ vec3 p3 = fract(vec3(p.xyx) * .1031); p3 += dot(p3, p3.yzx + 33.33); return fract((p3.x + p3.y) * p3.z); }
@@ -59,6 +74,7 @@ float vn(vec2 p, float per){ vec2 i = floor(p), f = fract(p); vec2 u = f*f*(3.0-
 const GL_ATMO = `
 uniform vec3 uSunDir; uniform vec3 uSunCol; uniform vec3 uZenith; uniform vec3 uHorizon; uniform vec3 uDustCol;
 uniform float uFogDen; uniform float uFogFall; uniform float uFogBase; uniform float uDust;
+uniform vec3 uFogTint; uniform float uFogTintAmt; uniform float uMistGlow;
 vec3 skyBase(vec3 d){
   float y = max(d.y, 0.0);
   float t = pow(1.0 - y, 3.5);
@@ -69,13 +85,17 @@ vec3 skyBase(vec3 d){
   c = mix(c, uDustCol * (0.25 + 0.75 * max(uSunDir.y + 0.1, 0.0)), uDust * (0.5 + 0.5 * t));
   return c;
 }
+vec3 fogColor(vec3 d){
+  vec3 fc = mix(skyBase(d), uFogTint * (0.35 + 0.65 * length(uSunCol) / 1.7), uFogTintAmt);
+  return fc + uSunCol * pow(max(dot(d, uSunDir), 0.0), 6.0) * uMistGlow;   // sun glowing through the haze
+}
 vec3 applyFog(vec3 col, vec3 wp){
   vec3 v = wp - cameraPosition; float dist = length(v); vec3 d = v / max(dist, 1e-3);
   float b = uFogFall; float dy = d.y * dist;
   float dens = uFogDen * exp(-b * (cameraPosition.y - uFogBase));
   float integ = abs(dy * b) > 1e-4 ? (1.0 - exp(-b * dy)) / (b * dy) : 1.0;
   float f = clamp(1.0 - exp(-dens * dist * integ), 0.0, 1.0);
-  return mix(col, skyBase(d), f);
+  return mix(col, fogColor(d), f);
 }
 `;
 function patch(mat, o = {}) {
@@ -93,39 +113,146 @@ function patch(mat, o = {}) {
   return mat;
 }
 
-/* ---------------- sky ---------------- */
-const skyMat = new THREE.ShaderMaterial({
-  uniforms: U, depthWrite: false, depthTest: false, side: THREE.BackSide,
+/* ---------------- sky ----------------
+   The sky and its clouds are ray-marched into a cubemap (skyCube), one face per frame, so the
+   expensive cloud shader runs for 1/6 of a cube face's pixels each frame. The visible dome samples
+   the cube and adds the sharp things (sun disc, moon, stars) through the cloud transmittance kept
+   in alpha. The cube also feeds the PMREM environment lighting. */
+const GL_CLOUDS = `
+uniform float uCloud; uniform float uNight; uniform vec3 uMoonDir; uniform vec2 uCloudOff; uniform float uTime;
+float h31(vec3 p){ p = fract(p * 0.1031); p += dot(p, p.zyx + 31.32); return fract((p.x + p.y) * p.z); }
+float vn3(vec3 x){ vec3 i = floor(x), f = fract(x); f = f * f * (3.0 - 2.0 * f);
+  return mix(mix(mix(h31(i), h31(i + vec3(1,0,0)), f.x), mix(h31(i + vec3(0,1,0)), h31(i + vec3(1,1,0)), f.x), f.y),
+             mix(mix(h31(i + vec3(0,0,1)), h31(i + vec3(1,0,1)), f.x), mix(h31(i + vec3(0,1,1)), h31(i + vec3(1,1,1)), f.x), f.y), f.z); }
+float vn2(vec2 p){ vec2 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);
+  return mix(mix(h21(i), h21(i + vec2(1,0)), f.x), mix(h21(i + vec2(0,1)), h21(i + vec2(1,1)), f.x), f.y); }
+// cumulus field. p: metres (x, z world; y above the camera). Returns extinction per metre.
+float cloudD(vec3 p, bool detail){
+  float h = (p.y - 1300.0) / 5200.0;
+  if (h < 0.0 || h > 1.0) return 0.0;
+  float cov = uCloud;
+  // cells ~4 km apart: one cumulus each; more cover = more and bigger cells
+  vec2 w = p.xz * 0.00014 + vec2(uTime * 0.001, uTime * 0.0004);
+  float big = vn2(w) * 0.65 + vn2(w * 2.3 + 7.3) * 0.35;
+  float cell = smoothstep(0.52 - cov * 0.42, 0.86 - cov * 0.26, big);
+  // lumps ~1 km, warped so they roll over each other like cauliflower
+  vec3 q = p * 0.0007 + vec3(uTime * 0.01, -uTime * 0.004, uTime * 0.005);
+  vec3 wq = q + (vec3(vn3(q * 0.5 + 3.1), vn3(q * 0.5 + 7.7), vn3(q * 0.5 + 1.3)) - 0.5) * 1.3;
+  float lobes = vn3(wq) * 0.6 + vn3(wq * 2.03) * 0.4;
+  float topH = 0.36 + 0.64 * cov;                                    // how tall they grow
+  float d = cell * 1.35 - h / topH * 0.95 + (lobes - 0.5) * 0.9 - 0.1;    // dome: narrower with height
+  d *= smoothstep(0.0, 0.025, h);                                    // flat base
+  if (detail && d > -0.08) d -= (1.0 - (vn3(q * 4.1) * 0.65 + vn3(q * 8.7) * 0.35)) * 0.14;   // crisp eroded edges
+  return clamp(d * 3.0, 0.0, 1.0) * 0.008;
+}
+float hg(float c, float g){ float g2 = g * g; return (1.0 - g2) / (12.566 * pow(1.0 + g2 - 2.0 * g * c, 1.5)); }
+vec4 cloudMarch(vec3 d){
+  if (d.y < 0.012 || uCloud < 0.02) return vec4(0.0, 0.0, 0.0, 1.0);
+  float t0 = 1300.0 / d.y;
+  if (t0 > 95000.0) return vec4(0.0, 0.0, 0.0, 1.0);
+  float t1 = min(6500.0 / d.y, t0 + 18000.0);
+  float dt = (t1 - t0) / float(CLOUD_STEPS);
+  float t = t0 + dt * h21(gl_FragCoord.xy);
+  bool moon = uSunDir.y < -0.05;
+  vec3 L = moon ? uMoonDir : uSunDir;
+  vec3 Lc = moon ? vec3(0.05, 0.065, 0.11) * uNight : uSunCol;
+  float mu = dot(d, L);
+  float phase = mix(hg(mu, 0.6), hg(mu, -0.25), 0.35) * 12.566;      // forward glow + soft back-scatter
+  vec3 acc = vec3(0.0); float T = 1.0;
+  vec3 off = vec3(uCloudOff.x, 0.0, uCloudOff.y);
+  for (int i = 0; i < CLOUD_STEPS; i++) {
+    vec3 p = d * t + off;
+    float den = cloudD(p, true);
+    if (den > 1e-5) {
+      float ls = cloudD(p + L * 200.0, false) * 200.0 + cloudD(p + L * 650.0, false) * 450.0;
+      // single scattering + two softer orders for multiple scattering: dense clouds stay bright
+      float e1 = exp(-ls * 1.1), e2 = exp(-ls * 0.32), e3 = exp(-ls * 0.1);
+      float a = 1.0 - exp(-den * dt);
+      float h = clamp((p.y - 1300.0) / 5200.0, 0.0, 1.0);
+      vec3 skyC = uZenith * 0.45 + uHorizon * 0.55;
+      vec3 amb = mix(skyC, vec3(dot(skyC, vec3(0.333))), 0.5) * (0.65 + 0.55 * h);   // grey-blue shaded sides
+      float powder = 1.0 - exp(-den * 500.0);
+      vec3 col = Lc * (e1 * phase + e2 * 0.5 * mix(phase, 1.0, 0.6) + e3 * 0.28) * (0.45 + 0.55 * powder) * 1.2 + amb;
+      acc += T * a * col;
+      T *= 1.0 - a;
+      if (T < 0.02) break;
+    }
+    t += dt;
+  }
+  // far clouds fade into the horizon haze (aerial perspective)
+  float fa = 1.0 - exp(-t0 / 42000.0);
+  acc = mix(acc, skyBase(d) * (1.0 - T), fa);
+  return vec4(acc, T);
+}
+`;
+// cube pass: sky gradient + clouds (no sun disc), alpha = how much the clouds let through
+const skyCubeMat = new THREE.ShaderMaterial({
+  uniforms: Object.assign({ uCloudOff: { value: new THREE.Vector2() } }, U),
+  defines: { CLOUD_STEPS: Q.cloudSteps }, depthWrite: false, depthTest: false, side: THREE.BackSide,
   vertexShader: `varying vec3 vDir; void main(){ vDir = position; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`,
-  fragmentShader: `uniform float uTime; uniform float uCloud; uniform float uNight; uniform vec3 uMoonDir; varying vec3 vDir;
-  ${GL_ATMO}${GL_NOISE}
-  float fbm(vec2 p){ float s=0.0,a=0.5; for(int i=0;i<5;i++){ s+=a*vn(p,4096.0); p*=2.03; a*=0.5; } return s; }
+  fragmentShader: `varying vec3 vDir;
+  ${GL_ATMO}${GL_NOISE}${GL_CLOUDS}
   void main(){
     vec3 d = normalize(vDir);
-    vec3 c = skyBase(d);
+    vec3 sky = d.y > 0.0 ? skyBase(d) : skyBase(normalize(vec3(d.x, 0.0, d.z) + vec3(1e-4, 0.0, 0.0))) * 0.92;  // (straight down: no NaN)
+    vec4 cl = cloudMarch(d);
+    gl_FragColor = vec4(sky * cl.a + cl.rgb, cl.a);
+  }`
+});
+const skyCubeScene = new THREE.Scene();
+skyCubeScene.add(new THREE.Mesh(new THREE.SphereGeometry(100, 48, 24), skyCubeMat));
+let skyCubeRT = null, skyCubeCam = null, skyFace = 0;
+function makeSkyCube() {
+  if (skyCubeRT) skyCubeRT.dispose();
+  skyCubeRT = new THREE.WebGLCubeRenderTarget(Q.cloudRes, { type: THREE.HalfFloatType, generateMipmaps: false, minFilter: THREE.LinearFilter, magFilter: THREE.LinearFilter });
+  skyCubeCam = new THREE.CubeCamera(1, 1000, skyCubeRT);
+  skyCubeCam.updateMatrixWorld(true);
+  if (skyMat) { skyMat.uniforms.tSky.value = skyCubeRT.texture; skyMat.uniforms.uTexel.value = 1.6 / Q.cloudRes; }
+  skyCubeMat.defines.CLOUD_STEPS = Q.cloudSteps; skyCubeMat.needsUpdate = true;
+  updateSkyCube(true);
+}
+// redraw one face (or all): clouds drift slowly, so a face every frame looks continuous
+function updateSkyCube(all) {
+  if (!skyCubeRT) return;
+  if (skyCubeCam.coordinateSystem !== renderer.coordinateSystem) { skyCubeCam.coordinateSystem = renderer.coordinateSystem; skyCubeCam.updateCoordinateSystem(); }
+  skyCubeMat.uniforms.uCloudOff.value.set(((O.x + camera.position.x) % 1e6 + 1e6) % 1e6, ((-(O.y) + camera.position.z) % 1e6 + 1e6) % 1e6);
+  const prev = renderer.getRenderTarget(), cams = skyCubeCam.children;
+  for (let k = 0; k < (all ? 6 : 1); k++) {
+    const f = all ? k : skyFace; skyFace = (skyFace + 1) % 6;
+    renderer.setRenderTarget(skyCubeRT, f);
+    renderer.render(skyCubeScene, cams[f]);
+  }
+  renderer.setRenderTarget(prev);
+}
+let skyMat = null;
+skyMat = new THREE.ShaderMaterial({
+  uniforms: Object.assign({ tSky: { value: null }, uTexel: { value: 0.006 } }, U), depthWrite: false, depthTest: false, side: THREE.BackSide,
+  vertexShader: `varying vec3 vDir; void main(){ vDir = position; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`,
+  fragmentShader: `uniform float uTime; uniform float uNight; uniform vec3 uMoonDir; uniform samplerCube tSky; uniform float uTexel; varying vec3 vDir;
+  ${GL_ATMO}${GL_NOISE}
+  void main(){
+    vec3 d = normalize(vDir);
+    // 5 taps about one cube texel apart: soft clouds instead of magnified texel blocks
+    vec3 ta = normalize(cross(d, abs(d.y) < 0.9 ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0))), tb = cross(d, ta);
+    float o = uTexel;
+    vec4 sk = textureCube(tSky, d) * 0.4 + (textureCube(tSky, d + ta * o) + textureCube(tSky, d - ta * o) + textureCube(tSky, d + tb * o) + textureCube(tSky, d - tb * o)) * 0.15;
+    vec3 c = sk.rgb; float T = sk.a;
     float sd = dot(d, uSunDir);
-    c += uSunCol * smoothstep(0.99955, 0.99985, sd) * 30.0 * smoothstep(-0.03, 0.01, d.y) * (1.0 - uDust * 0.8);
+    c += uSunCol * smoothstep(0.99955, 0.99985, sd) * 30.0 * smoothstep(-0.03, 0.01, d.y) * (1.0 - uDust * 0.8) * T;
     if (d.y > 0.0) {
       vec3 sp = d * 380.0; vec3 ip = floor(sp);
       float h = h21(ip.xy + ip.z * 17.31);
       float st = step(0.9972, h) * smoothstep(0.55, 0.0, length(fract(sp) - 0.5));
-      c += vec3(0.9, 0.92, 1.0) * st * uNight * (0.7 + 0.3 * sin(uTime * 4.0 + h * 300.0)) * 2.0 * (1.0 - uDust);
+      c += vec3(0.9, 0.92, 1.0) * st * uNight * (0.7 + 0.3 * sin(uTime * 4.0 + h * 300.0)) * 2.0 * (1.0 - uDust) * T;
       float mw = smoothstep(0.35, 0.0, abs(dot(d, normalize(vec3(0.3, 0.55, -0.75))))) * vn(d.xz * 9.0 + d.y * 4.0, 4096.0);
-      c += vec3(0.06, 0.07, 0.1) * mw * uNight * 0.4;
+      c += vec3(0.06, 0.07, 0.1) * mw * uNight * 0.4 * T;
     }
     float md = dot(d, uMoonDir);
-    c += vec3(0.85, 0.88, 0.95) * smoothstep(0.99975, 0.99987, md) * uNight * 2.2;
+    c += vec3(0.85, 0.88, 0.95) * smoothstep(0.99975, 0.99987, md) * uNight * 2.2 * T;
+    // thick weather: the low sky dissolves into the fog colour too
+    float fs = clamp(uFogDen * 800.0, 0.0, 0.9) * (1.0 - smoothstep(-0.05, 0.55, d.y));
+    c = mix(c, fogColor(d), fs);
     c += vec3(0.1, 0.13, 0.2) * pow(max(md, 0.0), 40.0) * uNight * 0.5;
-    if (d.y > 0.0 && uCloud > 0.01) {
-      vec2 uv = d.xz / (d.y + 0.1) * 1.4 + vec2(uTime * 0.0045, uTime * 0.0017);
-      float n = fbm(uv);
-      float cov = smoothstep(1.0 - uCloud * 0.75, 1.0 - uCloud * 0.75 + 0.28, n + 0.1);
-      float n2 = fbm(uv + uSunDir.xz * 0.06);
-      float lit = clamp(0.6 + (n - n2) * 4.0, 0.2, 1.3);
-      vec3 cl = (uZenith * 1.1 + uHorizon * 0.6) * 0.8 + uSunCol * 0.32 * lit;
-      cl += uSunCol * 0.35 * pow(max(sd, 0.0), 6.0);
-      c = mix(c, cl, cov * smoothstep(0.0, 0.18, d.y) * 0.92);
-    }
     gl_FragColor = vec4(c, 1.0);
     #include <tonemapping_fragment>
     #include <colorspace_fragment>
@@ -134,25 +261,102 @@ const skyMat = new THREE.ShaderMaterial({
 const sky = new THREE.Mesh(new THREE.SphereGeometry(1000, 48, 24), skyMat);
 sky.frustumCulled = false; sky.renderOrder = -10;
 scene.add(sky);
-const envScene = new THREE.Scene();
-const envSky = new THREE.Mesh(new THREE.SphereGeometry(100, 32, 16), skyMat);
-envScene.add(envSky);
 const pmrem = new THREE.PMREMGenerator(renderer);
 let envRT = null, envSunY = -9, envTime = 0;
 function updateEnv(force) {
   const now = performance.now();
-  if (!force && (Math.abs(U.uSunDir.value.y - envSunY) < 0.015 || now - envTime < 1500)) return;
+  if (!force && (Math.abs(U.uSunDir.value.y - envSunY) < 0.015 || now - envTime < 1500) && now - envTime < 8000) return;
   envSunY = U.uSunDir.value.y; envTime = now;
-  const rt = pmrem.fromScene(envScene, 0, 0.1, 1000);
-  scene.environment = rt.texture;
+  const rt = pmrem.fromCubemap(skyCubeRT.texture);
+  scene.environment = rt.texture; scene.environmentIntensity = 0.6;   // a vivid sky should not tint everything blue
   if (envRT) envRT.dispose();
   envRT = rt;
 }
 
+/* ---------------- post: HDR target + one grading pass ----------------
+   exposure -> light shafts -> radial speed blur -> filmic curve (ACES fit) -> saturation, vibrance,
+   contrast, split toning (shadow / highlight tints) -> vignette -> sRGB + dither. All grading values
+   come from updateAtmosphere (time of day, weather, biome) and the speed of the camera. */
+const POST = { on: false, rt: null, w: 0, h: 0 };
+const postMat = new THREE.ShaderMaterial({
+  uniforms: {
+    tColor: { value: null }, uRes: { value: new THREE.Vector2(1, 1) }, uExposure: { value: 1 },
+    uSat: { value: 1.18 }, uVib: { value: 0.35 }, uContrast: { value: 1.08 },
+    uShadowTint: { value: new THREE.Vector3(0.96, 1.0, 1.06) }, uHighTint: { value: new THREE.Vector3(1.05, 1.0, 0.94) },
+    uVig: { value: 0.28 }, uSpeed: { value: 0 }, uSunUV: { value: new THREE.Vector2(0.5, 0.5) }, uShafts: { value: 0 },
+    uShaftCol: { value: new THREE.Vector3(1, 0.8, 0.6) }, uTime: U.uTime
+  },
+  defines: { SHAFTS: Q.shafts },
+  depthWrite: false, depthTest: false,
+  vertexShader: `varying vec2 vUv; void main(){ vUv = uv; gl_Position = vec4(position.xy, 0.0, 1.0); }`,
+  fragmentShader: `uniform sampler2D tColor; uniform vec2 uRes; uniform float uExposure, uSat, uVib, uContrast, uVig, uSpeed, uShafts, uTime;
+  uniform vec3 uShadowTint, uHighTint, uShaftCol; uniform vec2 uSunUV; varying vec2 vUv;
+  vec3 aces(vec3 x){ return clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), 0.0, 1.0); }
+  float lum(vec3 c){ return dot(c, vec3(0.2126, 0.7152, 0.0722)); }
+  void main(){
+    vec2 uv = vUv;
+    vec3 c = texture2D(tColor, uv).rgb;
+    if (uSpeed > 0.002) {               // radial blur, strongest at the edges: rushing past
+      vec2 dir = uv - 0.5; float k = uSpeed * smoothstep(0.12, 0.75, length(dir * vec2(uRes.x / uRes.y, 1.0)));
+      vec3 acc = c;
+      for (int i = 1; i < 8; i++) acc += texture2D(tColor, uv - dir * k * 0.055 * float(i) / 7.0).rgb;
+      c = acc / 8.0;
+    }
+    #if SHAFTS
+    if (uShafts > 0.002) {              // light shafts: march toward the sun, gather bright sky
+      vec2 dv = (uSunUV - uv) / 22.0; float il = 0.0, dec = 1.0;
+      vec2 p = uv + dv * fract(sin(dot(gl_FragCoord.xy, vec2(41.3, 289.1))) * 9187.1);   // jittered start: no ghost copies
+      for (int i = 0; i < 22; i++) { p += dv; vec3 s = texture2D(tColor, clamp(p, 0.001, 0.999)).rgb; il += min(max(lum(s) - 1.1, 0.0), 1.2) * dec; dec *= 0.94; }
+      float fall = smoothstep(1.2, 0.0, length((uv - uSunUV) * vec2(uRes.x / uRes.y, 1.0)));
+      c += uShaftCol * il * uShafts * 0.045 * fall;
+    }
+    #endif
+    c = aces(c * uExposure);
+    float l = lum(c);
+    c = mix(vec3(l), c, uSat);
+    float s = max(c.r, max(c.g, c.b)) - min(c.r, min(c.g, c.b));
+    c = mix(vec3(l), c, 1.0 + uVib * (1.0 - s));                       // vibrance: lift dull colours most
+    c = clamp(c, 0.0, 1.0);
+    c = mix(c, c * c * (3.0 - 2.0 * c), uContrast - 1.0);              // S-curve
+    c *= mix(uShadowTint, uHighTint, smoothstep(0.05, 0.75, lum(c)));
+    vec2 vq = (uv - 0.5) * vec2(uRes.x / uRes.y, 1.0);
+    c *= 1.0 - (uVig + uSpeed * 0.25) * smoothstep(0.35, 1.05, length(vq) * 1.25);
+    c = clamp(c, 0.0, 1.0);
+    c = mix(c * 12.92, 1.055 * pow(c, vec3(1.0 / 2.4)) - 0.055, step(0.0031308, c));
+    float n = fract(sin(dot(gl_FragCoord.xy + fract(uTime) * 61.0, vec2(12.9898, 78.233))) * 43758.5453);
+    gl_FragColor = vec4(c + (n - 0.5) / 255.0, 1.0);
+  }`
+});
+const postScene = new THREE.Scene(), postCam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
+{ const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.BufferAttribute(new Float32Array([-1, -1, 0, 3, -1, 0, -1, 3, 0]), 3)); g.setAttribute('uv', new THREE.BufferAttribute(new Float32Array([0, 0, 2, 0, 0, 2]), 2));
+  const m = new THREE.Mesh(g, postMat); m.frustumCulled = false; postScene.add(m); }
+const _dbs = new THREE.Vector2();
+function postSetup() {
+  POST.on = !!Q.post && renderer.extensions.has('EXT_color_buffer_float');
+  postMat.defines.SHAFTS = Q.shafts; postMat.needsUpdate = true;
+  if (POST.rt) { POST.rt.dispose(); POST.rt = null; }
+  POST.w = POST.h = 0;
+}
+function renderFrame() {
+  if (!POST.on) { renderer.render(scene, camera); return; }
+  renderer.getDrawingBufferSize(_dbs);
+  if (!POST.rt || POST.w !== _dbs.x || POST.h !== _dbs.y) {
+    if (POST.rt) POST.rt.dispose();
+    POST.rt = new THREE.WebGLRenderTarget(_dbs.x, _dbs.y, { type: THREE.HalfFloatType, samples: Q.msaa, depthBuffer: true });
+    POST.w = _dbs.x; POST.h = _dbs.y; postMat.uniforms.uRes.value.set(_dbs.x, _dbs.y);
+  }
+  renderer.setRenderTarget(POST.rt);
+  renderer.render(scene, camera);
+  renderer.setRenderTarget(null);
+  postMat.uniforms.tColor.value = POST.rt.texture;
+  postMat.uniforms.uExposure.value = renderer.toneMappingExposure;
+  renderer.render(postScene, postCam);
+}
+
 /* ---------------- lights ---------------- */
 const sun = new THREE.DirectionalLight(0xffffff, 3);
-sun.castShadow = true;
-sun.shadow.mapSize.set(Q.shadow, Q.shadow);
+sun.castShadow = Q.shadow > 0;
+sun.shadow.mapSize.set(Q.shadow || 512, Q.shadow || 512);
 const SH = 130;
 Object.assign(sun.shadow.camera, { left: -SH, right: SH, top: SH, bottom: -SH, near: 1, far: 1400 });
 sun.shadow.bias = -0.0004; sun.shadow.normalBias = 0.6;
@@ -381,6 +585,54 @@ VEG_FAR[1] = merge([[jitter(T(new THREE.IcosahedronGeometry(0.4, 0), 0, 0.62, 0)
 VEG_FAR[2] = VEG_GEO[2]; VEG_FAR[3] = merge([[T(new THREE.IcosahedronGeometry(0.5, 0), 0, 0.3, 0).scale(1, 0.75, 1), 1]]);
 VEG_FAR[4] = merge([[T(new THREE.CylinderGeometry(0.08, 0.08, 1, 4, 1, true), 0, 0.5, 0), 1]]); VEG_FAR[5] = VEG_GEO[5];
 VEG_FAR[6] = merge([[new THREE.IcosahedronGeometry(0.6, 0), 1]]); VEG_FAR[7] = merge([[T(new THREE.IcosahedronGeometry(0.45, 0), 0, 0.55, 0), 1]]); VEG_FAR[8] = VEG_GEO[8];
+// mid versions: L0 vegetation beyond Q.near. Same silhouettes as the near meshes, about 3-4x fewer triangles
+// (open cylinders/cones, icosahedra without subdivision). Near: conifer 83, broadleaf 260 tris; mid: 36, 66.
+const VEG_MID = [];
+VEG_MID[0] = merge([[T(new THREE.CylinderGeometry(0.035, 0.05, 0.3, 3, 1, true), 0, 0.15, 0), 0],
+  [T(new THREE.ConeGeometry(0.5, 0.42, 5, 1, true), 0, 0.36, 0), 1], [T(new THREE.ConeGeometry(0.4, 0.38, 5, 1, true), 0, 0.6, 0), 1], [T(new THREE.ConeGeometry(0.28, 0.36, 5, 1, true), 0, 0.82, 0), 1]]);
+VEG_MID[1] = merge([[T(new THREE.CylinderGeometry(0.04, 0.07, 0.5, 3, 1, true), 0, 0.25, 0), 0],
+  [jitter(T(new THREE.IcosahedronGeometry(0.38, 0), 0, 0.66, 0), 0.1, 3), 1], [jitter(T(new THREE.IcosahedronGeometry(0.28, 0), 0.2, 0.55, 0.12), 0.08, 4), 1], [jitter(T(new THREE.IcosahedronGeometry(0.26, 0), -0.18, 0.58, -0.14), 0.08, 5), 1]]);
+{
+  const parts = [[T(new THREE.CylinderGeometry(0.03, 0.07, 1, 4, 1, true), 0, 0.5, 0), 0]];
+  const r = C.rng(9);
+  for (let i = 0; i < 5; i++) { const b = new THREE.CylinderGeometry(0.012, 0.025, 0.4, 3, 1, true); b.translate(0, 0.2, 0); b.rotateZ(0.5 + r() * 0.6); b.rotateY(r() * 6.28); b.translate(0, 0.45 + r() * 0.45, 0); parts.push([b, 0]); }
+  VEG_MID[2] = merge(parts);
+}
+VEG_MID[3] = VEG_FAR[3];
+{
+  const p = [[T(new THREE.CylinderGeometry(0.075, 0.085, 1, 5), 0, 0.5, 0), 1]];
+  for (const [s, h, l] of [[1, 0.45, 0.3], [-1, 0.55, 0.25]]) {
+    p.push([T(new THREE.CylinderGeometry(0.05, 0.05, 0.16, 4, 1, true).rotateZ(Math.PI / 2), s * 0.12, h, 0), 1]);
+    p.push([T(new THREE.CylinderGeometry(0.05, 0.055, l, 4), s * 0.2, h + l / 2, 0), 1]);
+  }
+  VEG_MID[4] = merge(p);
+}
+{
+  const p = [[T(new THREE.CylinderGeometry(0.06, 0.09, 0.6, 4, 1, true), 0, 0.3, 0), 0]];
+  const r = C.rng(15);
+  for (let i = 0; i < 4; i++) {
+    const a = r() * 6.28, l = 0.3 + r() * 0.2;
+    const b = new THREE.CylinderGeometry(0.04, 0.05, l, 3, 1, true); b.translate(0, l / 2, 0); b.rotateZ(0.6); b.rotateY(a); b.translate(0, 0.55, 0); p.push([b, 0]);
+    const tip = new THREE.OctahedronGeometry(0.13, 0); tip.scale(1, 1.3, 1);
+    tip.translate(Math.sin(0.6) * l * Math.cos(-a) * -1, 0.55 + Math.cos(0.6) * l, Math.sin(0.6) * l * Math.sin(-a) * -1);
+    p.push([tip, 1]);
+  }
+  VEG_MID[5] = merge(p);
+}
+VEG_MID[6] = VEG_FAR[6];
+VEG_MID[7] = merge([[T(new THREE.CylinderGeometry(0.04, 0.06, 0.3, 3, 1, true), 0, 0.15, 0), 0], [T(new THREE.IcosahedronGeometry(0.45, 0), 0, 0.55, 0), 1]]);
+{
+  const p = [];
+  for (let i = 0; i < 3; i++) p.push([T(new THREE.CylinderGeometry(0.03, 0.04, 0.32, 4, 1, true), Math.sin(i / 3 * 1.2) * 0.05, 0.16 + i * 0.31, 0), 0]);
+  for (let i = 0; i < 9; i++) {
+    const f = new THREE.PlaneGeometry(0.5, 0.09, 2, 1);
+    const ps = f.attributes.position; for (let k = 0; k < ps.count; k++) { const x = ps.getX(k) + 0.25; ps.setXYZ(k, x, ps.getY(k) - x * x * 0.9, ps.getZ(k)); }
+    f.rotateX(-Math.PI / 2 + 0.2); f.rotateY(i / 9 * 6.28); f.translate(0.05, 0.95, 0); p.push([f, 1]);
+  }
+  VEG_MID[8] = merge(p);
+}
+// far nodes (L1, L2) used the full meshes for these three; the mid ones read the same at that range
+VEG_FAR[2] = VEG_MID[2]; VEG_FAR[5] = VEG_MID[5]; VEG_FAR[8] = VEG_MID[8];
 // husk variants: unit box with broken top
 function huskGeo(seed, jag) {
   const g = new THREE.BoxGeometry(1, 1, 1, 4, 8, 4); g.translate(0, 0.5, 0);
@@ -618,12 +870,47 @@ function onWorker(w, e) {
 }
 function instanced(geo, mat, mats, cols, cast, recv) {
   const n = mats.length / 16;
-  const im = new THREE.InstancedMesh(geo, mat, n);
+  const im = new THREE.InstancedMesh(geo, mat, 0); // 0: don't allocate a matrix buffer we replace at once
+  im.count = n;
   im.instanceMatrix = new THREE.InstancedBufferAttribute(mats, 16);
   if (cols) im.instanceColor = new THREE.InstancedBufferAttribute(cols, 3);
   im.castShadow = !!cast; im.receiveShadow = recv !== false;
   im.computeBoundingSphere();
   return im;
+}
+// second view of the same instances with another mesh (shares the GPU buffers and bounds)
+function twin(im, geo) {
+  const t = new THREE.InstancedMesh(geo, im.material, 0);
+  t.count = im.count; t.instanceMatrix = im.instanceMatrix; t.instanceColor = im.instanceColor;
+  t.boundingSphere = im.boundingSphere; t.receiveShadow = im.receiveShadow; t.castShadow = false;
+  return t;
+}
+// keep a stable share of small vegetation on low settings (hash of the position, so it does not flicker)
+const THIN = new Set([2, 3, 6]);
+function thinVeg(v) {
+  if (Q.thin >= 1 || !THIN.has(v.type)) return v;
+  const keep = [];
+  for (let q = 0; q < v.n; q++) {
+    const h = Math.sin(v.m[q * 16 + 12] * 12.9898 + v.m[q * 16 + 14] * 78.233) * 43758.5453;
+    if (h - Math.floor(h) < Q.thin) keep.push(q);
+  }
+  if (keep.length === v.n) return v;
+  const m = new Float32Array(keep.length * 16), c = new Float32Array(keep.length * 3);
+  keep.forEach((q, i) => { m.set(v.m.subarray(q * 16, q * 16 + 16), i * 16); c.set(v.c.subarray(q * 3, q * 3 + 3), i * 3); });
+  return { type: v.type, n: keep.length, m, c };
+}
+// L0 vegetation: full meshes (and shadows) near the camera, mid meshes further out. Hysteresis avoids flicker.
+function updateVegLod() {
+  const wx = wxOf(camera.position.x), wy = wyOf(camera.position.z);
+  for (const n of shown) {
+    if (!n.vegNear) continue;
+    const dx = Math.max(n.x0 - wx, 0, wx - n.x0 - n.size), dy = Math.max(n.y0 - wy, 0, wy - n.y0 - n.size);
+    const d = Math.hypot(dx, dy), near = n.vegIsNear ? d < Q.near + 25 : d < Q.near;
+    if (near === n.vegIsNear) continue;
+    n.vegIsNear = near;
+    for (const im of n.vegNear) im.visible = near;
+    for (const im of n.vegMid) im.visible = !near;
+  }
 }
 function addObstacle(n, o) {
   const r = o.r || Math.max(o.hx, o.hy);
@@ -669,17 +956,22 @@ function buildNodeObjects(n, m) {
     bg.setIndex(new THREE.BufferAttribute(m.bridge.idx, 1)); bg.computeBoundingSphere();
     const bm = new THREE.Mesh(bg, bridgeMat); bm.castShadow = true; bm.receiveShadow = true; g.add(bm);
   }
-  if (m.veg) for (const v of m.veg) {
-    if (Q.veg < 1 && n.l > 0 && v.type !== 0 && v.type !== 1) continue;
-    const im = instanced((n.l === 0 ? VEG_GEO : VEG_FAR)[v.type], vegMat, v.m, v.c, n.l === 0 && v.type !== 3, n.l <= 1);
-    g.add(im);
+  if (m.veg) for (const v0 of m.veg) {
+    if (Q.veg < 1 && n.l > 0 && v0.type !== 0 && v0.type !== 1) continue;
+    const v = thinVeg(v0);
+    if (!v.n) continue;
+    if (n.l === 0) {
+      const im = instanced(VEG_GEO[v.type], vegMat, v.m, v.c, v.type !== 3, true), mid = twin(im, VEG_MID[v.type]);
+      im.visible = false; g.add(im, mid);
+      (n.vegNear ||= []).push(im); (n.vegMid ||= []).push(mid); n.vegIsNear = false;
+    } else g.add(instanced(VEG_FAR[v.type], vegMat, v.m, v.c, false, n.l <= 1));
     if (n.l === 0 && (v.type <= 2 || v.type === 4 || v.type === 5 || v.type === 7 || v.type === 8 || v.type === 6)) {
       for (let q = 0; q < v.n; q++) {
         const o = q * 16, sx = Math.hypot(v.m[o], v.m[o + 1], v.m[o + 2]), sy = Math.hypot(v.m[o + 4], v.m[o + 5], v.m[o + 6]);
         if (v.type === 6 && sx < 1.4) continue;
         if (v.type === 7 && sy < 3.5) continue;
         const r = v.type === 6 ? sx * 0.55 : v.type === 0 ? 0.25 + sy * 0.012 : 0.3 + sy * 0.01;
-        addObstacle(n, { t: 'c', x: m.x0 + v.m[o + 12], y: m.y0 - v.m[o + 14], r, h: v.m[o + 13] + (v.type === 6 ? sx * 0.6 : 50), tree: v.type !== 6 });
+        addObstacle(n, { t: 'c', x: m.x0 + v.m[o + 12], y: m.y0 - v.m[o + 14], r, h: v.m[o + 13] + (v.type === 6 ? sx * 0.6 : 50), tree: v.type !== 6, veg: true });
       }
     }
   }
@@ -739,6 +1031,9 @@ function buildNodeObjects(n, m) {
   if (m.heights) L0.set(n.ix + ',' + n.iy, { h: m.heights, x0: m.x0, y0: m.y0 });
   for (const s of n.loot) LOOT.set(s.id, s);
   g.position.set(m.x0 - O.x, 0, -(m.y0 - O.y));
+  // nodes never move except on rebase: skip the per-frame matrix work for them and their meshes
+  g.traverse(o => { o.matrixAutoUpdate = false; });
+  g.updateMatrix();
   n.group = g;
   scene.add(g);
 }
@@ -752,16 +1047,17 @@ function disposeNode(n) {
   if (n.loot) for (const s of n.loot) LOOT.delete(s.id);
   NODES.delete(n.key); shown.delete(n);
 }
-const SHARED = new Set([...VEG_GEO, ...VEG_FAR, ...HUSK_GEO, CANOPY_GEO, ...WRECK_GEO, POLE_GEO]);
+const SHARED = new Set([...VEG_GEO, ...VEG_FAR, ...VEG_MID, ...HUSK_GEO, CANOPY_GEO, ...WRECK_GEO, POLE_GEO]);
 const isShared = (g) => SHARED.has(g);
 function rebase(nx, ny) {
   const dx = nx - O.x, dy = ny - O.y;
   O.x = nx; O.y = ny;
-  for (const n of NODES.values()) if (n.group) n.group.position.set(n.x0 - O.x, 0, -(n.y0 - O.y));
+  for (const n of NODES.values()) if (n.group) { n.group.position.set(n.x0 - O.x, 0, -(n.y0 - O.y)); n.group.updateMatrix(); }
   for (const v of vehicles) { v.pos.x -= dx; v.pos.z += dy; }
+  FOOT.pos.x -= dx; FOOT.pos.z += dy;
   camPos.x -= dx; camPos.z += dy; camera.position.x -= dx; camera.position.z += dy;
   cine.x -= dx; cine.z += dy;
-  particles.shift(dx, dy);
+  particles.shift(dx, dy); streaks.shift(dx, dy);
   U.uOrg.value.set(((O.x % 8192) + 8192) % 8192, -(((O.y % 8192) + 8192) % 8192));
 }
 
@@ -811,8 +1107,12 @@ function refreshCarRoads(wx, wy) {
 }
 
 /* ---------------- vehicle ---------------- */
-const SURF = [ // grip, rolling resistance, name
-  { mu: 1.05, rr: 0.012, n: 'asphalt' }, { mu: 0.78, rr: 0.03, n: 'dirt' }, { mu: 0.62, rr: 0.07, n: 'sand' }, { mu: 0.48, rr: 0.04, n: 'snow' }, { mu: 0.8, rr: 0.035, n: 'grass' }];
+// mu: forward grip (driving, braking, climbing), lat: sideways grip as a share of mu.
+// Off-road keeps most of its forward grip, so hills can be climbed, but slides sideways more easily.
+const SURF = [ // grip, sideways share, rolling resistance, name
+  { mu: 1.02, lat: 0.95, rr: 0.012, n: 'asphalt' }, { mu: 0.86, lat: 0.8, rr: 0.03, n: 'dirt' }, { mu: 0.74, lat: 0.76, rr: 0.06, n: 'sand' },
+  { mu: 0.56, lat: 0.8, rr: 0.04, n: 'snow' }, { mu: 0.86, lat: 0.8, rr: 0.035, n: 'grass' }];
+const BOOST = 2.3;  // power mode: engine torque multiplier
 const GEARS = [-3.4, 3.3, 2.15, 1.5, 1.12, 0.86, 0.69], FINAL = 3.7;
 const _v1 = new THREE.Vector3(), _v2 = new THREE.Vector3(), _v3 = new THREE.Vector3(), _v4 = new THREE.Vector3(), _v5 = new THREE.Vector3(), _m3 = new THREE.Matrix3(), _q = new THREE.Quaternion();
 class Vehicle {
@@ -829,6 +1129,8 @@ class Vehicle {
     this.steerA = 0; this.gear = 1; this.rpm = 900; this.shiftT = 0; this.power = o.power || 1; this.maxSteer = 0.62;
     this.driveF = 0; this.speed = 0; this.surf = 0; this.onRoad = false; this.airT = 0; this.mesh = o.mesh; this.impact = 0;
     this.lastHit = 0; this.engineOn = true; this.sideSlip = 0;
+    this.boost = false;   // power mode (player truck)
+    this.stab = o.stab !== false;  // arcade stability: slide limiter, steering help, anti-roll
   }
   place(x, y, z, yaw) {
     this.pos.set(x, y, z); this.q.setFromAxisAngle(_v1.set(0, 1, 0), yaw); this.v.set(0, 0, 0); this.w.set(0, 0, 0);
@@ -838,6 +1140,36 @@ class Vehicle {
     this.fwd = (this.fwd || new THREE.Vector3()).set(1, 0, 0).applyQuaternion(this.q);
     this.up = (this.up || new THREE.Vector3()).set(0, 1, 0).applyQuaternion(this.q);
     this.right = (this.right || new THREE.Vector3()).set(0, 0, 1).applyQuaternion(this.q);
+  }
+  /* Arcade stability, on top of the tyre model (all in yaw/roll rates, so it never adds speed):
+     1. slide limiter: past ~22 deg of body slip (~50 deg on the handbrake) the rotation that makes
+        the slide worse is damped hard. Drifts hold their angle instead of spinning, and a panic
+        counter-steer cannot whip the truck round the other way.
+     2. steering help: yaw rate eases toward what the front wheels ask for (bicycle model, capped
+        by grip), so the truck turns in readily and settles after a slide.
+     3. roll damping: body roll motion is damped, so curbs and slides do not build up into a roll. */
+  stabilize(dt) {
+    const up = this.up, fwd = this.fwd, right = this.right;
+    const vf = this.v.dot(fwd), vs = this.v.dot(right), vh = Math.hypot(vf, vs);
+    const r = this.w.dot(up), hb = this.ctl.hb > 0;
+    let dr = 0;
+    if (vh > 3) {
+      const beta = Math.atan2(vs, Math.abs(vf)), lim = hb ? 1.15 : 0.38;
+      const over = Math.abs(beta) - lim;
+      // yaw rate r changes vs by vf*r: it grows the slide when r*vs*vf > 0
+      if (over > 0 && r * vs * vf > 0) dr -= r * (1 - Math.exp(-dt * (6 + 60 * over)));
+      if (!hb && vf > 2) {
+        const rMax = 9.81 * 0.95 / vh;
+        const rDes = clamp(-vf * Math.tan(this.steerA) / 3.0, -rMax, rMax);
+        dr += (rDes - r) * (1 - Math.exp(-dt * 2.2)) * clamp((vh - 3) / 5, 0, 1);
+      } else if (hb && Math.abs(this.ctl.steer) > 0.2 && vf > 4) {
+        // handbrake + steering: swing the tail round a little faster (tighter turns)
+        dr -= Math.sign(this.ctl.steer) * 2.4 * dt * clamp((vf - 4) / 6, 0, 1);
+      }
+    }
+    this.w.addScaledVector(up, dr);
+    const roll = this.w.dot(fwd);
+    this.w.addScaledVector(fwd, -roll * (1 - Math.exp(-dt * 3)));
   }
   applyImpulse(J, r) { // J world impulse at world offset r
     this.v.addScaledVector(J, 1 / this.mass);
@@ -856,7 +1188,7 @@ class Vehicle {
     // steering, softened with speed
     const maxA = this.maxSteer / (1 + Math.abs(vf0) / 16);
     let tgt = this.ctl.steer * maxA;
-    if (this.assist && Math.abs(vf0) > 6) { const beta = Math.atan2(this.v.dot(right), Math.abs(vf0)); tgt = clamp(tgt + beta * 0.75, -this.maxSteer, this.maxSteer); }
+    if (this.assist && Math.abs(vf0) > 6) { const beta = Math.atan2(this.v.dot(right), Math.abs(vf0)); tgt = clamp(tgt + beta * 0.35, -this.maxSteer, this.maxSteer); } // light auto counter-steer; stabilize() does the rest
     this.steerA = damp(this.steerA, tgt, 9, dt);
     // engine & gearbox
     const g = GEARS[this.gear], wr = this.radius;
@@ -874,7 +1206,7 @@ class Vehicle {
     if (this.ctl.brk > 0.2 && vf0 < 0.6 && this.ctl.thr < 0.05 && this.gear !== 0) { this.revT = (this.revT || 0) + dt; if (this.revT > 0.25) { this.gear = 0; this.shiftT = 0.2; } } else this.revT = 0;
     if (this.gear === 0 && this.ctl.thr > 0.1 && vf0 > -0.6) { this.gear = 1; this.shiftT = 0.15; }
     const tc = (r) => 300 + 170 * Math.sin(clamp((r - 900) / 5000, 0, 1) * Math.PI * 0.95);
-    let torque = tc(this.rpm) * (this.gear === 0 ? this.ctl.brk : thr) * this.power;
+    let torque = tc(this.rpm) * (this.gear === 0 ? this.ctl.brk : thr) * this.power * (this.boost && this.gear !== 0 ? BOOST : 1);
     if (this.rpm > 6100 || this.shiftT > 0) torque = 0;
     if (this.gear === 0 && vf0 < -9) torque = 0;
     this.driveF = torque * g * FINAL * 0.88 / wr;
@@ -890,7 +1222,8 @@ class Vehicle {
       if (dist < maxL && up.y > 0.1) {
         grounded++;
         const comp = Math.min(maxL - dist, this.rest + 0.1);
-        const cv = (comp - w.prevComp) / dt; w.prevComp = comp; w.comp = comp;
+        // damper speed capped (a real damper's blow-off): a step in the ground jolts, it does not launch
+        const cv = clamp((comp - w.prevComp) / dt, -3, 3); w.prevComp = comp; w.comp = comp;
         let Fs = this.k * comp + (cv > 0 ? this.cb : this.cr) * cv;
         if (comp > this.rest * 0.85) Fs += (comp - this.rest * 0.85) * this.k * 10;
         Fs = Math.max(0, Fs);
@@ -910,15 +1243,19 @@ class Vehicle {
         const S = SURF[w.surf];
         let mu = S.mu * (this.gripMul || 1);
         const Fz = Math.min(Fs, this.mass * 9.81 * 1.4);
-        // longitudinal
-        let Fx = this.driveF * (w.front ? 0.32 : 0.68) * 0.5;
+        // longitudinal. Traction control (arcade): the drive force stays under the grip, so throttle
+        // alone does not break the rear loose (still lets it slide once it is sideways)
+        let Fx = this.driveF * (w.front ? 0.4 : 0.6) * 0.5;
+        if (this.stab && !this.ctl.hb) Fx = clamp(Fx, -mu * Fz * 0.8, mu * Fz * 0.8);
         const bmax = 7200 * brkIn * (w.front ? 0.6 : 0.4) + (this.ctl.hb && !w.front ? 9000 : 0);
         Fx += -clamp(vf * 5000, -bmax, bmax);
         Fx -= clamp(vf * 3, -1, 1) * S.rr * Fz + (thr < 0.05 ? vf * 18 : 0);
         // lateral (Pacejka-like, falls off past the peak so the truck can slide)
         const alpha = Math.atan2(vs, Math.abs(vf) + 1.2);
-        let latMu = mu * (this.ctl.hb && !w.front ? 0.42 : 1);
-        let Fy = -latMu * Fz * Math.sin(1.45 * Math.atan(7.5 * alpha));
+        // rear a little grippier than the front: the truck pushes wide before it oversteers
+        let latMu = mu * S.lat * (w.front ? 1 : 1.06) * (this.ctl.hb && !w.front ? 0.45 : 1);
+        // peak near 15 deg, then only ~6% less grip when sliding (was ~25%): slides stay slides, not spins
+        let Fy = -latMu * Fz * Math.sin(1.3 * Math.atan(8.5 * alpha));
         const lowS = clamp(Math.abs(vf) / 4, 0, 1);
         Fy = lerp(-clamp(vs * Fz * 1.1, -latMu * Fz, latMu * Fz), Fy, lowS);
         // friction circle
@@ -929,7 +1266,13 @@ class Vehicle {
         w.slip = Math.abs(vs) + w.slipL / 2500;
         const Fxw = up.x * Fs + fx * Fx + sx * Fy, Fyw = up.y * Fs + fy * Fx + sy * Fy, Fzw = up.z * Fs + fz * Fx + sz * Fy;
         F.x += Fxw; F.y += Fyw; F.z += Fzw;
-        Tq.x += ry * Fzw - rz * Fyw; Tq.y += rz * Fxw - rx * Fzw; Tq.z += rx * Fyw - ry * Fxw;
+        // suspension force at the contact point; tyre forces act as if from lower down (arcade
+        // anti-roll: cornering and slides lean the body much less, so they do not tip it over)
+        const ru = rx * up.x + ry * up.y + rz * up.z, lowr = this.stab ? 0.65 : 0;
+        const qx = rx - up.x * ru * lowr, qy = ry - up.y * ru * lowr, qz = rz - up.z * ru * lowr;
+        const tx_ = fx * Fx + sx * Fy, ty_ = fy * Fx + sy * Fy, tz_ = fz * Fx + sz * Fy;
+        const sxw = up.x * Fs, syw = up.y * Fs, szw = up.z * Fs;
+        Tq.x += ry * szw - rz * syw + qy * tz_ - qz * ty_; Tq.y += rz * sxw - rx * szw + qz * tx_ - qx * tz_; Tq.z += rx * syw - ry * sxw + qx * ty_ - qy * tx_;
         w.spin = vf / this.radius + (w.slipL > 0 && !w.front ? Math.sign(this.driveF) * 8 : 0);
       } else { w.contact = false; w.comp = 0; w.prevComp = 0; w.slip = 0; w.spin *= 0.99; if (!w.front && thr > 0.1) w.spin += thr * 2; }
       w.rot += w.spin * dt;
@@ -962,6 +1305,7 @@ class Vehicle {
     this.v.addScaledVector(F, dt / this.mass);
     this.invIw(Tq); this.w.addScaledVector(Tq, dt);
     this.w.multiplyScalar(grounded ? 0.999 : 0.9995);
+    if (this.stab && grounded >= 3) this.stabilize(dt);
     if (!grounded) { // light air control
       _v3.copy(right).multiplyScalar(this.ctl.thr - this.ctl.brk).addScaledVector(up, -this.ctl.steer * 0.8); this.w.addScaledVector(_v3, dt * 1.2);
     }
@@ -982,7 +1326,7 @@ function collideObstacles(veh) {
     for (let kx = k0x; kx <= k1x; kx++) for (let ky = k0y; ky <= k1y; ky++) {
       const arr = OBST.get(okey(kx, ky)); if (!arr) continue;
       for (const o of arr) {
-        if (veh.pos.y > o.h + 0.5) continue;
+        if (veh.pos.y > o.h + 0.5 || (o.veg && !SET.vegcol)) continue;   // trees and rocks can be switched off
         let nx, ny, pen;
         if (o.t === 'c') {
           const dx = cx - o.x, dy = cy - o.y, d = Math.hypot(dx, dy);
@@ -1166,14 +1510,17 @@ function updateCamera(dt, v) {
   lookIdle += dt;
   if (lookIdle > 2.5) { camYaw = damp(camYaw, 0, 1.6, dt); camPitch = damp(camPitch, 0, 1.6, dt); }
   let target = _v3, look = _v4;
+  const fast = clamp((speed - 10) / 50, 0, 1);   // 0 below ~22 mph, 1 at ~135 mph
   if (camMode === 0 || camMode === 1) {
-    const d = camMode === 0 ? camDist : camDist * 1.9, h = camMode === 0 ? 2.5 : 4.6;
+    // pull back and sit a little lower as speed builds: the road rushes under the camera
+    const d = (camMode === 0 ? camDist : camDist * 1.9) * (1 + fast * 0.22), h = (camMode === 0 ? 2.5 : 4.6) - fast * 0.45;
     const cy = Math.cos(camYaw), sy = Math.sin(camYaw);
     const bx = -(flatF.x * cy - flatF.z * sy), bz = -(flatF.z * cy + flatF.x * sy);
     target.set(v.pos.x + bx * d, v.pos.y + h + camPitch * d * 0.8, v.pos.z + bz * d);
     look.copy(v.pos).addScaledVector(flatF, 3.5); look.y += 1.1;
     if (!camInit) { camPos.copy(target); camInit = true; }
-    camPos.x = damp(camPos.x, target.x, 7, dt); camPos.z = damp(camPos.z, target.z, 7, dt); camPos.y = damp(camPos.y, target.y, 5, dt);
+    const stiff = 7 + fast * 9;   // some lag sells acceleration; too much and the truck shrinks away at speed
+    camPos.x = damp(camPos.x, target.x, stiff, dt); camPos.z = damp(camPos.z, target.z, stiff, dt); camPos.y = damp(camPos.y, target.y, 5, dt);
     const gh = ground(camPos.x, camPos.z).h + 0.9; if (camPos.y < gh) camPos.y = gh;
     camLook.lerp(look, 1 - Math.exp(-14 * dt));
   } else if (camMode === 2) {
@@ -1196,8 +1543,173 @@ function updateCamera(dt, v) {
   }
   camera.position.copy(camPos);
   camera.lookAt(camLook);
-  const fov = (camMode === 3 ? 38 : 60) + (camMode < 2 ? clamp(speed - 20, 0, 40) * 0.25 : 0);
-  if (Math.abs(camera.fov - fov) > 0.05) { camera.fov = damp(camera.fov, fov, 3, dt); camera.updateProjectionMatrix(); }
+  // speed shake: fine, fast, stronger off-road (incommensurate sines, so it never loops visibly)
+  if (camMode < 3) {
+    const off = v === truck && !GQ.road ? 2.2 : 1, t = U.uTime.value;
+    const a = Math.pow(clamp((speed - 16) / 45, 0, 1), 1.6) * 0.045 * off + Math.min(0.12, (v.impact || 0) * 0.01);
+    camera.translateX(a * (Math.sin(t * 31.7) * 0.6 + Math.sin(t * 17.3 + 1.7) * 0.4));
+    camera.translateY(a * (Math.sin(t * 27.1 + 0.6) * 0.6 + Math.sin(t * 13.9 + 2.9) * 0.4));
+    camera.rotateZ(a * 0.25 * Math.sin(t * 9.3));
+  }
+  // field of view widens with speed (and a little more in power mode on the throttle)
+  const kick = v.boost && v.ctl && v.ctl.thr > 0.5 ? 4 * clamp(speed / 30, 0, 1) : 0;
+  const fov = camMode === 3 ? 38 : (camMode === 2 ? 66 : 60) + Math.pow(fast, 0.85) * 22 + kick;
+  if (Math.abs(camera.fov - fov) > 0.05) { camera.fov = damp(camera.fov, fov, 2.5, dt); camera.updateProjectionMatrix(); }
+  postMat.uniforms.uSpeed.value = camMode === 3 ? 0 : clamp((speed - 24) / 40, 0, 1) * 0.9;
+  streaks.update(dt, v, camMode === 3 ? 0 : clamp((speed - 20) / 30, 0, 1));
+}
+
+/* ---------------- on foot and fly (noclip) ----------------
+   X leaves or enters the truck, Z toggles flying. On foot: first person, WASD, Shift runs,
+   Space jumps, E searches as from the truck. Flying: WASD along the view, Space up, Ctrl down,
+   mouse wheel sets the speed (2 m/s .. 3 km/s), Shift x3. While on foot the world (streaming,
+   origin, shadows, HUD) follows the player; the truck stays parked on its handbrake. */
+const FOOT = { on: false, fly: false, pos: new THREE.Vector3(), v: new THREE.Vector3(), yaw: 0, pitch: 0, flySpeed: 40, grounded: false, bob: 0, speed: 0 };
+const focus = () => FOOT.on ? FOOT.pos : truck.pos;
+const FOOT_EYE = 1.65, FOOT_R = 0.4, FOOT_WALK = 7.5, FOOT_RUN = 14, FOOT_JUMP = 7.5, FOOT_G = 22;
+function lockPointer() { try { if (document.pointerLockElement !== canvas) { const r = canvas.requestPointerLock(); if (r && r.catch) r.catch(() => { }); } } catch (e) { } } // can be refused (no focus): drag-look still works
+function unlockPointer() { try { if (document.pointerLockElement) document.exitPointerLock(); } catch (e) { } }
+function toggleFoot() {
+  if (!FOOT.on) {
+    if (truck.speed > 4) { toast('Slow down to get out'); return; }
+    truck.axes();
+    FOOT.on = true; FOOT.fly = false;
+    FOOT.pos.copy(truck.pos).addScaledVector(truck.right, -2.1);   // driver's side
+    FOOT.pos.y = ground(FOOT.pos.x, FOOT.pos.z, truck.pos.y + 1).h;
+    FOOT.v.set(0, 0, 0); FOOT.yaw = Math.atan2(-truck.fwd.z, truck.fwd.x); FOOT.pitch = 0;
+    toast('On foot. X: back in the truck · Shift: run · Space: jump · Z: fly · click to look around', '', 5000);
+    lockPointer();
+  } else {
+    const d = Math.hypot(FOOT.pos.x - truck.pos.x, FOOT.pos.z - truck.pos.z);
+    if (d > 6 || FOOT.fly) { toast(FOOT.fly ? 'Land first (Z), then get in' : 'Walk back to the truck to get in'); return; }
+    FOOT.on = false; camInit = false; unlockPointer();
+  }
+}
+function toggleFly() {
+  if (!FOOT.on) { if (truck.speed > 4) { toast('Slow down first'); return; } toggleFoot(); if (!FOOT.on) return; }
+  FOOT.fly = !FOOT.fly; FOOT.v.set(0, 0, 0);
+  toast(FOOT.fly ? 'Flying. Mouse wheel: speed · Space up · Ctrl down · Shift faster · Z: land' : 'Walking', '', FOOT.fly ? 4500 : 1600);
+}
+function footInput(dt) {
+  let mx = 0, mz = 0, up = 0, run = keys.has('ShiftLeft') || keys.has('ShiftRight'), jump = pressed.has('Space');
+  if (keys.has('KeyW') || keys.has('ArrowUp')) mz += 1;
+  if (keys.has('KeyS') || keys.has('ArrowDown')) mz -= 1;
+  if (keys.has('KeyA') || keys.has('ArrowLeft')) mx -= 1;
+  if (keys.has('KeyD') || keys.has('ArrowRight')) mx += 1;
+  if (keys.has('Space')) up += 1;
+  if (keys.has('ControlLeft') || keys.has('ControlRight')) up -= 1;
+  let pads = []; try { pads = navigator.getGamepads ? navigator.getGamepads() : []; } catch (e) { }
+  for (const p of pads) {
+    if (!p) continue;
+    const ax = p.axes[0] || 0, ay = p.axes[1] || 0, rx = p.axes[2] || 0, ry = p.axes[3] || 0;
+    if (Math.abs(ax) > 0.15) mx += ax; if (Math.abs(ay) > 0.15) mz -= ay;
+    if (Math.abs(rx) > 0.15) FOOT.yaw -= rx * dt * 2.6; if (Math.abs(ry) > 0.15) FOOT.pitch = clamp(FOOT.pitch - ry * dt * 2, -1.5, 1.5);
+    if (p.buttons[0] && p.buttons[0].pressed) { up = 1; if (!p._j) jump = true; } p._j = p.buttons[0] && p.buttons[0].pressed;
+    if (p.buttons[7] && p.buttons[7].value > 0.3) run = true;
+    if (p.buttons[6] && p.buttons[6].value > 0.3) up = -1;
+  }
+  return { mx: clamp(mx, -1, 1), mz: clamp(mz, -1, 1), up, run, jump };
+}
+function updateFoot(dt) {
+  const f = FOOT, c = footInput(dt);
+  const cy = Math.cos(f.yaw), sy = Math.sin(f.yaw);
+  if (f.fly) {
+    const cp = Math.cos(f.pitch), sp = Math.sin(f.pitch);
+    const dx = cp * cy * c.mz + sy * c.mx, dy = sp * c.mz + c.up, dz = -cp * sy * c.mz + cy * c.mx;
+    const l = Math.hypot(dx, dy, dz), v = f.flySpeed * (c.run ? 3 : 1);
+    const tx = l > 0 ? dx / l * v : 0, ty = l > 0 ? dy / l * v : 0, tz = l > 0 ? dz / l * v : 0;
+    const k = 1 - Math.exp(-8 * dt);   // quick but smooth start and stop
+    f.v.x += (tx - f.v.x) * k; f.v.y += (ty - f.v.y) * k; f.v.z += (tz - f.v.z) * k;
+    f.pos.addScaledVector(f.v, dt);
+    f.grounded = false; f.speed = f.v.length();
+    return;
+  }
+  // walking / running: quick on the ground, a little air control
+  const l = Math.hypot(c.mx, c.mz), sp = (c.run ? FOOT_RUN : FOOT_WALK) * Math.min(1, l);
+  const tx = l > 0 ? (cy * c.mz + sy * c.mx) / l * sp : 0, tz = l > 0 ? (-sy * c.mz + cy * c.mx) / l * sp : 0;
+  const k = 1 - Math.exp(-(f.grounded ? 14 : 2.5) * dt);
+  f.v.x += (tx - f.v.x) * k; f.v.z += (tz - f.v.z) * k;
+  if (c.jump && f.grounded) { f.v.y = FOOT_JUMP; f.grounded = false; }
+  f.v.y -= FOOT_G * dt;
+  const was = f.grounded;
+  f.pos.addScaledVector(f.v, dt);
+  collideFoot(f.pos);
+  const g = ground(f.pos.x, f.pos.z, f.pos.y + 0.6).h;
+  // land, or stick to the ground running downhill (no hopping off every slope)
+  if (f.pos.y <= g || (was && f.v.y <= 0 && f.pos.y - g < 0.35 + Math.hypot(f.v.x, f.v.z) * dt * 1.2)) { f.pos.y = g; f.v.y = 0; f.grounded = true; }
+  else f.grounded = false;
+  f.speed = Math.hypot(f.v.x, f.v.z);
+  f.bob += f.grounded ? f.speed * dt * 1.6 : 0;
+  if (f.pos.y < -600) { f.pos.y = ground(f.pos.x, f.pos.z).h + 2; f.v.set(0, 0, 0); }
+}
+/* push the player out of trees/rocks (unless switched off), husks, wrecks and the truck */
+function collideFoot(p) {
+  const wx = wxOf(p.x), wy = wyOf(p.z), r = FOOT_R;
+  const kx0 = Math.floor((wx - 4) / 32), kx1 = Math.floor((wx + 4) / 32), ky0 = Math.floor((wy - 4) / 32), ky1 = Math.floor((wy + 4) / 32);
+  let ox = 0, oy = 0;
+  const box = (cx, cy, c, s, hx, hy) => {
+    const dx = wx - cx, dy = wy - cy, lx = dx * c + dy * s, ly = -dx * s + dy * c;
+    const qx = clamp(lx, -hx, hx), qy = clamp(ly, -hy, hy);
+    let ex = lx - qx, ey = ly - qy, d = Math.hypot(ex, ey), pen;
+    if (d >= r) return;
+    if (d < 1e-4) { const px = hx - Math.abs(lx), py = hy - Math.abs(ly); if (px < py) { ex = Math.sign(lx) || 1; ey = 0; pen = px + r; } else { ex = 0; ey = Math.sign(ly) || 1; pen = py + r; } }
+    else { pen = r - d; ex /= d; ey /= d; }
+    ox += (ex * c - ey * s) * pen; oy += (ex * s + ey * c) * pen;
+  };
+  for (let kx = kx0; kx <= kx1; kx++) for (let ky = ky0; ky <= ky1; ky++) {
+    const arr = OBST.get(okey(kx, ky)); if (!arr) continue;
+    for (const o of arr) {
+      if (p.y > o.h - 0.2 || (o.veg && !SET.vegcol)) continue;
+      if (o.t === 'c') { const dx = wx - o.x, dy = wy - o.y, d = Math.hypot(dx, dy), m = r + o.r; if (d < m && d > 1e-4) { ox += dx / d * (m - d); oy += dy / d * (m - d); } }
+      else box(o.x, o.y, o.c, o.s, o.hx, o.hy);
+    }
+  }
+  if (Math.abs(p.y - truck.pos.y) < 2.2) { truck.axes(); const fx = truck.fwd.x, fy = -truck.fwd.z; box(wxOf(truck.pos.x), wyOf(truck.pos.z), fx, fy, 2.5, 1.0); }
+  p.x += ox; p.z -= oy;
+}
+/* wind streaks: faint lines fixed in the world that the camera rushes past at speed */
+const streaks = (() => {
+  const N = 160, pos = new Float32Array(N * 6), col = new Float32Array(N * 6), P = [];
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.BufferAttribute(pos, 3)); g.setAttribute('color', new THREE.BufferAttribute(col, 3));
+  const mat = new THREE.LineBasicMaterial({ vertexColors: true, transparent: true, blending: THREE.AdditiveBlending, depthWrite: false });
+  const m = new THREE.LineSegments(g, mat); m.frustumCulled = false; m.renderOrder = 7; m.visible = false; scene.add(m);
+  for (let i = 0; i < N; i++) P.push(new THREE.Vector3(0, -1e6, 0));
+  const f = new THREE.Vector3(), r = new THREE.Vector3(), u = new THREE.Vector3(), q = new THREE.Vector3();
+  const spawn = (p, near) => { // ahead of the camera, in a ring around its forward axis
+    const a = Math.random() * Math.PI * 2, rad = 2.5 + Math.random() * 7, ahead = near ? 4 + Math.random() * 40 : 30 + Math.random() * 14;
+    p.copy(camera.position).addScaledVector(f, ahead).addScaledVector(r, Math.cos(a) * rad).addScaledVector(u, Math.sin(a) * rad * 0.6);
+  };
+  return {
+    update(dt, v, k) {
+      m.visible = k > 0.01 && !FOOT.on;
+      if (!m.visible) return;
+      camera.getWorldDirection(f); r.crossVectors(f, camera.up).normalize(); u.crossVectors(r, f);
+      const sp = v.v.length(), len = sp * 0.05, c = U.uHorizon.value, br = 0.22 * k;
+      for (let i = 0; i < N; i++) {
+        const p = P[i];
+        q.copy(p).sub(camera.position);
+        if (q.dot(f) < 0.5 || q.length() > 60) spawn(p, p.y < -1e5);
+        const o = i * 6;
+        pos[o] = p.x; pos[o + 1] = p.y; pos[o + 2] = p.z;
+        pos[o + 3] = p.x + v.v.x / (sp || 1) * len; pos[o + 4] = p.y + v.v.y / (sp || 1) * len; pos[o + 5] = p.z + v.v.z / (sp || 1) * len;
+        col[o] = (0.5 + c.x) * br; col[o + 1] = (0.5 + c.y) * br; col[o + 2] = (0.5 + c.z) * br;   // head bright, tail fades out
+        col[o + 3] = col[o + 4] = col[o + 5] = 0;
+      }
+      g.attributes.position.needsUpdate = true; g.attributes.color.needsUpdate = true;
+    },
+    shift(dx, dy) { for (const p of P) { p.x -= dx; p.z += dy; } }
+  };
+})();
+function updateFootCamera(dt) {
+  postMat.uniforms.uSpeed.value = 0; streaks.update(dt, truck, 0);
+  const f = FOOT;
+  camera.position.copy(f.pos);
+  camera.position.y += f.fly ? 0 : FOOT_EYE + Math.sin(f.bob * 2) * 0.04 * clamp(f.speed / FOOT_WALK, 0, 1.5);
+  camera.rotation.set(f.pitch, f.yaw - Math.PI / 2, 0, 'YXZ');
+  camPos.copy(camera.position);
+  const fov = 72 + (f.fly ? clamp(Math.log2(Math.max(1, f.speed / 40)) * 4, 0, 18) : clamp(f.speed - FOOT_WALK, 0, 8) * 0.6);
+  if (Math.abs(camera.fov - fov) > 0.05) { camera.fov = damp(camera.fov, fov, 4, dt); camera.updateProjectionMatrix(); }
 }
 
 /* ---------------- input ---------------- */
@@ -1207,19 +1719,32 @@ window.addEventListener('keydown', (e) => {
   if (e.target && (e.target.tagName === 'INPUT' || e.target.tagName === 'SELECT')) return;
   if (!keys.has(e.code)) pressed.add(e.code);
   keys.add(e.code);
-  if (['Space', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(e.code)) e.preventDefault();
+  if (['Space', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(e.code) || (FOOT.fly && e.code.startsWith('Control'))) e.preventDefault();
 });
 window.addEventListener('keyup', (e) => keys.delete(e.code));
 window.addEventListener('blur', () => keys.clear());
 let dragging = false, lastMX = 0, lastMY = 0;
-canvas.addEventListener('mousedown', (e) => { dragging = true; lastMX = e.clientX; lastMY = e.clientY; audio.init(); });
+canvas.addEventListener('mousedown', (e) => { dragging = true; lastMX = e.clientX; lastMY = e.clientY; audio.init(); if (FOOT.on && G.state === 'drive' && !G.paused) lockPointer(); });
 window.addEventListener('mouseup', () => dragging = false);
 window.addEventListener('mousemove', (e) => {
+  if (FOOT.on && document.pointerLockElement === canvas) {
+    FOOT.yaw -= e.movementX * 0.0024; FOOT.pitch = clamp(FOOT.pitch - e.movementY * 0.0024, -1.5, 1.5); return;
+  }
   if (!dragging) return;
+  if (FOOT.on) { FOOT.yaw -= (e.clientX - lastMX) * 0.005; FOOT.pitch = clamp(FOOT.pitch - (e.clientY - lastMY) * 0.005, -1.5, 1.5); lastMX = e.clientX; lastMY = e.clientY; return; }
   camYaw -= (e.clientX - lastMX) * 0.006; camPitch = clamp(camPitch + (e.clientY - lastMY) * 0.004, -0.3, 1.2);
   lastMX = e.clientX; lastMY = e.clientY; lookIdle = 0;
 });
-canvas.addEventListener('wheel', (e) => { camDist = clamp(camDist * (e.deltaY > 0 ? 1.1 : 0.9), 4.5, 30); }, { passive: true });
+canvas.addEventListener('wheel', (e) => {
+  if (FOOT.on) {
+    if (!FOOT.fly) return;
+    FOOT.flySpeed = clamp(FOOT.flySpeed * (e.deltaY > 0 ? 1 / 1.25 : 1.25), 2, 3000);
+    const kmh = FOOT.flySpeed * (SET.units === 'mph' ? 2.237 : 3.6);
+    toast('Fly speed ' + Math.round(kmh) + (SET.units === 'mph' ? ' mph' : ' km/h'), '', 900);
+    return;
+  }
+  camDist = clamp(camDist * (e.deltaY > 0 ? 1.1 : 0.9), 4.5, 30);
+}, { passive: true });
 const ctlS = { steer: 0 };
 function readControls(dt) {
   let thr = 0, brk = 0, steer = 0, hb = 0;
@@ -1246,6 +1771,9 @@ function readControls(dt) {
     if (p.buttons[3] && p.buttons[3].pressed && !p._y) pressed.add('KeyC'); p._y = p.buttons[3] && p.buttons[3].pressed;
     if (p.buttons[9] && p.buttons[9].pressed && !p._s) pressed.add('Escape'); p._s = p.buttons[9] && p.buttons[9].pressed;
     if (p.buttons[8] && p.buttons[8].pressed && !p._b) pressed.add('KeyM'); p._b = p.buttons[8] && p.buttons[8].pressed;
+    if (p.buttons[1] && p.buttons[1].pressed && !p._pw) pressed.add('KeyQ'); p._pw = p.buttons[1] && p.buttons[1].pressed;
+    if (p.buttons[11] && p.buttons[11].pressed && !p._ex) pressed.add('KeyX'); p._ex = p.buttons[11] && p.buttons[11].pressed;
+    if (p.buttons[10] && p.buttons[10].pressed && !p._fl) pressed.add('KeyZ'); p._fl = p.buttons[10] && p.buttons[10].pressed;
   }
   return { thr, brk, steer: st, hb };
 }
@@ -1376,21 +1904,60 @@ function sunVector(hours, lat) {
   const e = -Math.cos(dec) * Math.sin(H), n = Math.sin(dec) * Math.cos(phi) - Math.cos(dec) * Math.cos(H) * Math.sin(phi), u = Math.sin(dec) * Math.sin(phi) + Math.cos(dec) * Math.cos(H) * Math.cos(phi);
   return new THREE.Vector3(e, u, -n).normalize();
 }
+// fog: density, dust: dust storm, cloud: cumulus cover 0..1, rain: rain streaks, mood: fog tint
+// strength. Clear days keep fair-weather cumulus: the sky should never look empty.
 const WEATHERS = {
-  clear: { fog: 1.1e-5, dust: 0, cloud: 0.18 },
-  haze: { fog: 3.2e-5, dust: 0.12, cloud: 0.3 },
-  cloudy: { fog: 2.2e-5, dust: 0, cloud: 0.75 },
-  overcast: { fog: 5.5e-5, dust: 0, cloud: 0.98 },
-  dust: { fog: 2.6e-4, dust: 0.85, cloud: 0.4 },
-  mist: { fog: 1.6e-4, dust: 0, cloud: 0.5 },
+  clear: { fog: 1.2e-5, dust: 0, cloud: 0.3, rain: 0, mood: 0 },
+  haze: { fog: 5.5e-5, dust: 0.12, cloud: 0.25, rain: 0, mood: 0.35 },
+  cloudy: { fog: 2.2e-5, dust: 0, cloud: 0.55, rain: 0, mood: 0.1 },
+  overcast: { fog: 1.5e-4, dust: 0, cloud: 0.96, rain: 0, mood: 0.45 },
+  dust: { fog: 1.1e-3, dust: 0.85, cloud: 0.3, rain: 0, mood: 0.6 },
+  mist: { fog: 1.1e-3, dust: 0, cloud: 0.6, rain: 0, mood: 0.8 },
+  rain: { fog: 4.5e-4, dust: 0, cloud: 0.9, rain: 1, mood: 0.7 },
 };
+// weather odds by biome group (core.js: 1 hot desert, 2 cold desert, 3 steppe, 4 mediterranean,
+// 5 humid, 6 oceanic / Pacific Northwest, 7 continental, 8 subarctic, 9 tundra)
+const WODDS = {
+  arid: [['clear', 0.5], ['haze', 0.18], ['dust', 0.12], ['cloudy', 0.2]],
+  pnw: [['mist', 0.27], ['rain', 0.22], ['overcast', 0.13], ['cloudy', 0.16], ['clear', 0.22]],
+  green: [['clear', 0.32], ['cloudy', 0.3], ['haze', 0.1], ['rain', 0.11], ['mist', 0.07], ['overcast', 0.1]],
+  north: [['clear', 0.35], ['cloudy', 0.25], ['mist', 0.2], ['overcast', 0.12], ['rain', 0.08]],
+  med: [['clear', 0.6], ['haze', 0.2], ['cloudy', 0.2]],
+};
+const biomeKey = (g) => g >= 1 && g <= 3 ? 'arid' : g === 6 ? 'pnw' : g === 4 ? 'med' : g >= 8 ? 'north' : 'green';
 function pickWeather(region) {
-  const r = Math.random(), arid = region.grp >= 1 && region.grp <= 3;
-  if (arid) return r < 0.5 ? 'clear' : r < 0.72 ? 'haze' : r < 0.86 ? 'dust' : 'cloudy';
-  return r < 0.35 ? 'clear' : r < 0.55 ? 'cloudy' : r < 0.7 ? 'haze' : r < 0.85 ? 'overcast' : 'mist';
+  let r = Math.random();
+  for (const [k, w] of WODDS[biomeKey(region.grp)]) { if ((r -= w) <= 0) return k; }
+  return 'clear';
 }
 let region = { grp: 3, lat: 39, lon: -100, state: '' };
 const col3 = (r, g, b) => new THREE.Vector3(r, g, b);
+/* sky palette by sun height (sin of elevation), linear radiance before exposure:
+   night navy -> violet/magenta dusk -> blood red just after sunset -> furnace orange at sunset ->
+   golden hour -> deep saturated blue day. hemiS / hemiG: sky and ground ambient. */
+const SKYK = [
+  { e: -0.30, zen: [0.004, 0.006, 0.022], hor: [0.008, 0.012, 0.034], sun: [0, 0, 0], sat: 0.9 },
+  { e: -0.15, zen: [0.012, 0.010, 0.050], hor: [0.12, 0.035, 0.11], sun: [0, 0, 0], sat: 1.05 },
+  { e: -0.05, zen: [0.05, 0.03, 0.15], hor: [0.85, 0.15, 0.10], sun: [1.0, 0.12, 0.03], sat: 1.3 },
+  { e: 0.00, zen: [0.11, 0.07, 0.25], hor: [1.35, 0.34, 0.10], sun: [1.9, 0.42, 0.09], sat: 1.34 },
+  { e: 0.07, zen: [0.10, 0.17, 0.45], hor: [1.15, 0.58, 0.26], sun: [1.9, 0.92, 0.38], sat: 1.28 },
+  { e: 0.20, zen: [0.04, 0.16, 0.62], hor: [0.5, 0.64, 0.86], sun: [1.8, 1.42, 1.0], sat: 1.16 },
+  { e: 0.50, zen: [0.025, 0.12, 0.66], hor: [0.32, 0.54, 0.92], sun: [1.85, 1.68, 1.5], sat: 1.12 },
+];
+const _k = (key, e) => {
+  let i = 0; while (i < SKYK.length - 2 && e > SKYK[i + 1].e) i++;
+  const A = SKYK[i], B = SKYK[i + 1], t = clamp((e - A.e) / (B.e - A.e), 0, 1), s = t * t * (3 - 2 * t);
+  const a = A[key], b = B[key];
+  return Array.isArray(a) ? col3(lerp(a[0], b[0], s), lerp(a[1], b[1], s), lerp(a[2], b[2], s)) : lerp(a, b, s);
+};
+const MOOD = { // fog tint, split tone (shadows, highlights)
+  pnw: { tint: [0.13, 0.30, 0.29], sh: [0.9, 1.03, 1.05], hi: [1.0, 1.03, 0.97] },
+  north: { tint: [0.20, 0.30, 0.36], sh: [0.92, 1.0, 1.08], hi: [1.02, 1.01, 0.97] },
+  arid: { tint: [0.78, 0.50, 0.27], sh: [0.98, 0.97, 1.05], hi: [1.07, 1.0, 0.9] },
+  green: { tint: [0.30, 0.40, 0.42], sh: [0.95, 1.0, 1.07], hi: [1.04, 1.0, 0.95] },
+  med: { tint: [0.6, 0.5, 0.42], sh: [0.96, 0.99, 1.06], hi: [1.06, 1.0, 0.93] },
+};
+const _sp = new THREE.Vector3(), _gc = new THREE.Color();
 function updateAtmosphere(dt) {
   const s = sunVector(G.time, region.lat || 39);
   const W = G.weather;
@@ -1399,43 +1966,96 @@ function updateAtmosphere(dt) {
   const tw = WEATHERS[W.kind];
   const k = 1 - Math.exp(-dt * 0.05);
   W.fog = lerp(W.fog, tw.fog, k); W.dust = lerp(W.dust, tw.dust, k); W.cloud = lerp(W.cloud, tw.cloud, k);
+  W.rain = lerp(W.rain || 0, tw.rain, k * 3); W.mood = lerp(W.mood || 0, tw.mood, k);
   const e = s.y;
-  const day = sstep(-0.12, 0.2, e), low = Math.exp(-Math.max(e, 0) * 7) * sstep(-0.15, 0.02, e);
-  const night = 1 - sstep(-0.2, 0.02, e);
-  U.uSunDir.value.copy(s.y > -0.25 ? s : s);
-  const sunCol = col3(1.0, 0.93, 0.84).lerp(col3(1.0, 0.5, 0.2), low).multiplyScalar(sstep(-0.06, 0.06, e) * (1 - W.cloud * 0.55) * (1 - W.dust * 0.6) * 1.6);
+  const day = sstep(-0.12, 0.2, e), night = 1 - sstep(-0.2, 0.02, e);
+  const warm = sstep(-0.08, 0.0, e) * (1 - sstep(0.05, 0.22, e));     // sunset / golden-hour weight
+  U.uSunDir.value.copy(s);
+  const grey = W.cloud > 0.8 ? (W.cloud - 0.8) * 2.5 : 0;              // only overcast greys the sky
+  // direct sun under cloud: heavy cover leaves soft, diffuse light; mist lets some sun pierce through
+  const shade = (1 - W.dust * 0.6) * (1 - sstep(0.55, 1.0, W.cloud) * 0.8) * (1 - W.mood * 0.3);
+  const sunCol = _k('sun', e).multiplyScalar(sstep(-0.06, 0.02, e) * shade);
   U.uSunCol.value.copy(sunCol);
-  const zen = col3(0.006, 0.009, 0.02).lerp(col3(0.07, 0.16, 0.42), day).lerp(col3(0.1, 0.11, 0.16), low * 0.6);
-  const hor = col3(0.012, 0.016, 0.03).lerp(col3(0.42, 0.5, 0.58), day).lerp(col3(0.75, 0.42, 0.22), low * 0.85);
-  const grey = W.cloud * 0.55;
-  zen.lerp(col3(0.25, 0.27, 0.3).multiplyScalar(0.2 + day * 0.8), grey); hor.lerp(col3(0.38, 0.4, 0.42).multiplyScalar(0.15 + day * 0.85), grey);
+  const zen = _k('zen', e), hor = _k('hor', e);
+  const mood = MOOD[biomeKey(region.grp)];
+  const gz = col3(0.2, 0.22, 0.26).multiplyScalar(0.15 + day * 0.85), gh = col3(0.42, 0.44, 0.46).multiplyScalar(0.12 + day * 0.88);
+  zen.lerp(gz, grey * 0.8); hor.lerp(gh, grey * 0.7);
+  if (W.mood > 0.4 && biomeKey(region.grp) !== 'arid') { // moody wet weather: cool teal-green air
+    const t = (W.mood - 0.4) * 1.2 * day;
+    hor.lerp(col3(...mood.tint).multiplyScalar(1.4), t * 0.55); zen.lerp(col3(mood.tint[0] * 0.5, mood.tint[1] * 0.7, mood.tint[2] * 1.1), t * 0.4);
+  }
   U.uZenith.value.copy(zen); U.uHorizon.value.copy(hor);
-  U.uDustCol.value.set(0.55, 0.38, 0.22).multiplyScalar(0.15 + day * 0.85);
+  U.uDustCol.value.set(0.6, 0.38, 0.18).multiplyScalar(0.15 + day * 0.85);
   U.uFogDen.value = W.fog; U.uDust.value = W.dust; U.uCloud.value = W.cloud; U.uNight.value = night;
+  // fog mood: biome tint in bad weather, the sunset colour at sunset (the whole world glows)
+  U.uFogTint.value.set(...mood.tint).lerp(hor, warm * 0.8);
+  U.uFogTintAmt.value = clamp(W.mood * 0.75 + warm * 0.45, 0, 0.85) * (0.3 + 0.7 * day);
+  U.uMistGlow.value = 0.18 + W.mood * 0.9 + warm * 0.5;
   const moon = col3(-s.x * 0.7 + 0.2, Math.max(0.35, -s.y * 0.8 + 0.3), -s.z * 0.7 - 0.1).normalize();
   U.uMoonDir.value.copy(moon);
   // light from sun or moon
   const useSun = e > -0.04;
   const ld = useSun ? s : moon;
   sun.color.setRGB(useSun ? sunCol.x : 0.5, useSun ? sunCol.y : 0.58, useSun ? sunCol.z : 0.8);
-  sun.intensity = useSun ? 2.2 * sstep(-0.04, 0.08, e) : 0.25 * night;
-  const tp = truck.pos;
-  const snap = 2 * SH / Q.shadow;
+  sun.intensity = useSun ? 2.3 * sstep(-0.04, 0.06, e) : 0.25 * night;
+  const tp = focus();
+  const snap = 2 * SH / (Q.shadow || 512);
   const cx = Math.round(tp.x / snap) * snap, cz = Math.round(tp.z / snap) * snap;
   sun.target.position.set(cx, tp.y, cz);
   sun.position.set(cx + ld.x * 600, tp.y + Math.max(ld.y, 0.05) * 600, cz + ld.z * 600);
-  renderer.toneMappingExposure = lerp(1.6, 0.92, day);
-  hemi.color.setRGB(zen.x * 0.35 + hor.x * 0.65, zen.y * 0.35 + hor.y * 0.65, zen.z * 0.35 + hor.z * 0.65).multiplyScalar(2.0);
-  hemi.groundColor.setRGB(0.16, 0.13, 0.1).multiplyScalar(0.15 + 0.85 * day);
-  hemi.intensity = 0.2 + 0.6 * day;
+  renderer.toneMappingExposure = lerp(1.7, 0.95, day) * (1 - warm * 0.06) * (1 - W.mood * 0.14);
+  // ambient: sky colour from above, warm bounce below; at sunset both carry the furnace glow
+  { // ambient from the sky, half desaturated: a vivid sky should not paint the whole world blue
+    const r = zen.x * 0.3 + hor.x * 0.7, g = zen.y * 0.3 + hor.y * 0.7, b = zen.z * 0.3 + hor.z * 0.7, l = (r + g + b) / 3, ds = 0.5 - warm * 0.35;
+    hemi.color.setRGB(lerp(r, l, ds), lerp(g, l, ds), lerp(b, l, ds)).multiplyScalar(2.0);
+  }
+  hemi.groundColor.setRGB(0.16, 0.13, 0.1).multiplyScalar(0.15 + 0.85 * day).lerp(_gc.setRGB(hor.x * 0.35, hor.y * 0.22, hor.z * 0.15), warm * 0.7);
+  hemi.intensity = 0.25 + 0.6 * day + warm * 0.25 + (1 - shade) * 0.45 * day;   // dull days: more sky fill
+  // grading
+  const pu = postMat.uniforms;
+  pu.uSat.value = _k('sat', e) * (1 - W.dust * 0.15) * (1 - grey * 0.12);
+  pu.uVib.value = 0.4; pu.uContrast.value = 1.1 + warm * 0.06;
+  const sw = col3(1.0, 0.9, 1.08), hw = col3(1.1, 0.97, 0.86);     // sunset: magenta shadows, orange highlights
+  pu.uShadowTint.value.set(...mood.sh).lerp(sw, warm); pu.uHighTint.value.set(...mood.hi).lerp(hw, warm);
+  pu.uVig.value = 0.22 + W.mood * 0.12;
+  // light shafts: through mist and rain most, golden hour next, a hint at noon
+  _sp.copy(camera.position).addScaledVector(s, 5000).project(camera);
+  const onScreen = _sp.z < 1 && Math.abs(_sp.x) < 1.6 && Math.abs(_sp.y) < 1.6 && e > -0.03 ? 1 - sstep(1.0, 1.6, Math.max(Math.abs(_sp.x), Math.abs(_sp.y))) : 0;
+  pu.uSunUV.value.set(_sp.x * 0.5 + 0.5, _sp.y * 0.5 + 0.5);
+  pu.uShafts.value = onScreen * (0.25 + W.mood * 1.1 + warm * 0.45) * (1 - grey * 0.5);
+  pu.uShaftCol.value.copy(sunCol).multiplyScalar(1 / Math.max(0.3, Math.max(sunCol.x, sunCol.y, sunCol.z)));
+  rain.set(W.rain || 0);
   // headlights at dusk
   const dark = e < 0.04 || W.fog > 1.5e-4;
   const want = lightsOn || dark;
-  for (const h of headL) h.intensity = want ? 260 : 0;
+  for (const h of headL) { h.intensity = want ? 260 : 0; h.visible = want; } // invisible: not in the shaders at all
   truckModel.hl.emissiveIntensity = want ? 4 : 0;
-  cabLight.intensity = night > 0.5 ? 0.6 : 0;
+  cabLight.intensity = night > 0.5 ? 0.6 : 0; cabLight.visible = night > 0.5;
   updateEnv(false);
 }
+/* rain: 1800 streaks in a 50 m box that follows the camera, moved entirely in the vertex shader */
+const rain = (() => {
+  const N = 1800, pos = new Float32Array(N * 6), seed = new Float32Array(N * 6);
+  for (let i = 0; i < N; i++) { const a = Math.random(), b = Math.random(), c = Math.random(), r = Math.random(); for (let v = 0; v < 2; v++) { seed.set([a, b, c], i * 6 + v * 3); pos[i * 6 + v * 3 + 1] = v; } void r; }
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.BufferAttribute(pos, 3)); g.setAttribute('seed', new THREE.BufferAttribute(seed, 3));
+  const mat = new THREE.ShaderMaterial({
+    uniforms: { uRain: { value: 0 }, uTime: U.uTime, uCam: { value: new THREE.Vector3() }, uWind: { value: new THREE.Vector3(1.5, 0, 0.8) }, uCol: { value: new THREE.Vector3(0.6, 0.66, 0.7) } },
+    transparent: true, depthWrite: false, blending: THREE.AdditiveBlending,
+    vertexShader: `attribute vec3 seed; uniform float uRain, uTime; uniform vec3 uCam, uWind; varying float vA;
+      void main(){
+        float B = 50.0; vec3 fall = vec3(uWind.x, -14.0, uWind.z);
+        vec3 p = seed * B + fall * uTime * (0.9 + 0.2 * seed.x);
+        p = mod(p - uCam + B * 0.5, B) - B * 0.5 + uCam;
+        p -= fall * 0.05 * position.y;
+        vA = step(seed.y, uRain) * 0.35 * (1.0 - smoothstep(10.0, 25.0, length(p - uCam)));
+        gl_Position = projectionMatrix * viewMatrix * vec4(p, 1.0);
+      }`,
+    fragmentShader: `uniform vec3 uCol; varying float vA; void main(){ if (vA < 0.01) discard; gl_FragColor = vec4(uCol * vA, 1.0); }`
+  });
+  const m = new THREE.LineSegments(g, mat); m.frustumCulled = false; m.renderOrder = 6; m.visible = false; scene.add(m);
+  return { set(v) { mat.uniforms.uRain.value = v; m.visible = v > 0.02; mat.uniforms.uCam.value.copy(camera.position); mat.uniforms.uCol.value.copy(U.uHorizon.value).multiplyScalar(0.5).addScalar(0.25); } };
+})();
 
 /* ---------------- survival & interaction ---------------- */
 function toast(msg, cls, ms) {
@@ -1472,8 +2092,8 @@ function addFuel(l, got) {
 }
 function hashStr(s) { let h = 0; for (let i = 0; i < s.length; i++) h = (h * 31 + s.charCodeAt(i)) | 0; return h; }
 function findInteraction() {
-  const wx = wxOf(truck.pos.x), wy = wyOf(truck.pos.z);
-  if (truck.speed > 1.5) return null;
+  const P = focus(), wx = wxOf(P.x), wy = wyOf(P.z);
+  if (FOOT.on ? FOOT.fly : truck.speed > 1.5) return null;
   let best = null, bd = 1e9;
   for (const s of LOOT.values()) {
     const d = Math.hypot(s.x - wx, s.y - wy);
@@ -1483,17 +2103,17 @@ function findInteraction() {
   if (best) return { kind: 'loot', spot: best, label: looted.has(best.id) ? null : ({ wreck: 'Search the wreck', house: 'Search the husk', pump: 'Work the hand pump', raider: 'Strip the raider buggy' })[best.kind] };
   // water: lakes and rivers (not the sea)
   const reg = C.regionAt(wx, wy);
-  if (reg.ocean > 0.4 && Math.abs(truck.pos.y) < 8) return { kind: 'sea', label: null, note: 'Sea water. Not drinkable.' };
+  if (reg.ocean > 0.4 && Math.abs(P.y) < 8) return { kind: 'sea', label: null, note: 'Sea water. Not drinkable.' };
   if (reg.lake > 0.25) return { kind: 'water', label: 'Collect and boil water' };
   const rv = C.gather(wx - 1, wy - 1, wx + 1, wy + 1, 70, 1, 1);
-  if (rv.n && C.nearestSeg(rv, wx, wy, 60) >= 0 && truck.pos.y - C.NR.h < 6) return { kind: 'water', label: 'Collect and boil water' };
+  if (rv.n && C.nearestSeg(rv, wx, wy, 60) >= 0 && P.y - C.NR.h < 6) return { kind: 'water', label: 'Collect and boil water' };
   return null;
 }
 function survival(dt) {
   const gameSec = dt * SET.time;
   // fuel
   if (G.fuel > 0) {
-    G.fuel -= (0.00035 + truck.ctl.thr * (truck.rpm / 6000) * 0.0145) * dt;
+    G.fuel -= (0.00035 + truck.ctl.thr * (truck.rpm / 6000) * 0.0145 * (truck.boost ? 1.5 : 1)) * dt;  // power mode drinks a bit more
     if (G.fuel <= 0) { G.fuel = 0; toast('Out of fuel. Pour in a jerry can (F) or search wrecks nearby.', 'warn', 6000); }
   }
   truck.engineOn = G.fuel > 0 && G.cond > 0;
@@ -1641,19 +2261,20 @@ const fmtDist = (m) => SET.units === 'mph' ? (m / 1609.34 < 10 ? (m / 1609.34).t
 const fmtElev = (m) => SET.units === 'mph' ? Math.round(m * 3.281).toLocaleString() + ' ft' : Math.round(m).toLocaleString() + ' m';
 let hudT = 0, regionT = 0, lastShield = '';
 function updateHUD(dt) {
-  const sp = truck.v.dot(truck.fwd || _v1.set(1, 0, 0));
+  const sp = FOOT.on ? FOOT.speed : truck.v.dot(truck.fwd || _v1.set(1, 0, 0));
   $('spd').textContent = Math.round(Math.abs(sp) * (SET.units === 'mph' ? 2.237 : 3.6));
   hudT -= dt; if (hudT > 0) return; hudT = 0.12;
   $('unit').textContent = SET.units === 'mph' ? 'mph' : 'km/h';
-  $('gear').textContent = !truck.engineOn ? '—' : truck.gear === 0 ? 'R' : truck.speed < 0.3 && truck.ctl.thr < 0.05 ? 'N' : truck.gear;
+  $('gear').textContent = FOOT.on ? (FOOT.fly ? 'FLY' : 'FOOT') : !truck.engineOn ? '—' : truck.gear === 0 ? 'R' : truck.speed < 0.3 && truck.ctl.thr < 0.05 ? 'N' : truck.gear;
   $('rpm').firstChild.style.width = clamp(truck.rpm / 6300 * 100, 0, 100) + '%';
+  $('pow').classList.toggle('hide', !truck.boost);
   const meter = (id, v, max, txt) => { const el = $(id); el.querySelector('i').style.width = clamp(v / max * 100, 0, 100) + '%'; el.querySelector('span').textContent = txt; el.classList.toggle('low', v / max < 0.18); };
   meter('mfuel', G.fuel, G.tank, Math.round(G.fuel) + ' L'); meter('mwater', G.water, 100, Math.round(G.water) + '%'); meter('mcond', G.cond, 100, Math.round(G.cond) + '%');
   $('icans').textContent = G.inv.cans; $('ibot').textContent = G.inv.bottles; $('iscrap').textContent = G.inv.scrap; $('itapes').textContent = G.inv.tapes;
   const hh = Math.floor(G.time), mm = Math.floor((G.time - hh) * 60);
   $('clock').innerHTML = `<b>${((hh + 11) % 12 + 1)}:${String(mm).padStart(2, '0')} ${hh < 12 ? 'am' : 'pm'}</b>Day ${G.day} · ${G.weather.kind}`;
   $('odo').innerHTML = `<b>${fmtDist(G.odo)}</b> driven<br><b>${G.states.size}</b> ${G.states.size === 1 ? 'state' : 'states'} crossed`;
-  const wx = wxOf(truck.pos.x), wy = wyOf(truck.pos.z);
+  const FP = focus(), wx = wxOf(FP.x), wy = wyOf(FP.z);
   regionT -= 0.12;
   if (regionT <= 0) {
     regionT = 1.0;
@@ -1668,7 +2289,7 @@ function updateHUD(dt) {
       $('place').textContent = (d < p.r ? '' : (d < 3000 ? 'Near ' : fmtDist(d) + ' from ')) + p.name + (st ? ', ' + st : '');
       if (d < p.r && G.lastTown !== p.name) { G.lastTown = p.name; if (G.odo > 50) toast(p.name + (p.ham ? '' : ' · pop. ' + p.pop.toLocaleString() + ' (before)'), '', 3500); }
     }
-    $('elev').textContent = '· ' + fmtElev(truck.pos.y) + ' · ' + region.biome;
+    $('elev').textContent = '· ' + fmtElev(FP.y) + ' · ' + region.biome;
   }
   const rd = C.roadAt(wx, wy, 22);
   const [cls, txt] = rd ? shieldFor(rd.name, rd.cls) : ['sh3', 'OFF ROAD'];
@@ -1789,7 +2410,7 @@ function drawMap() {
   }
   if (G.waypoint) { const q = P(worldToN(G.waypoint[0], G.waypoint[1])); c.strokeStyle = '#e8a33a'; c.lineWidth = 3 * dpr; c.beginPath(); c.arc(q[0], q[1], 9 * dpr, 0, 7); c.stroke(); c.beginPath(); c.moveTo(q[0], q[1] - 16 * dpr); c.lineTo(q[0], q[1] + 16 * dpr); c.moveTo(q[0] - 16 * dpr, q[1]); c.lineTo(q[0] + 16 * dpr, q[1]); c.stroke(); }
   if (G.state === 'drive' || G.state === 'map') {
-    const wx = wxOf(truck.pos.x), wy = wyOf(truck.pos.z), q = P(worldToN(wx, wy));
+    const wx = wxOf(focus().x), wy = wyOf(focus().z), q = P(worldToN(wx, wy));
     truck.axes(); const a = Math.atan2(truck.fwd.x, -truck.fwd.z) + (region.conv || 0);
     c.save(); c.translate(q[0], q[1]); c.rotate(a); c.fillStyle = '#fff'; c.strokeStyle = '#111'; c.lineWidth = 2 * dpr;
     c.beginPath(); c.moveTo(0, -11 * dpr); c.lineTo(7 * dpr, 8 * dpr); c.lineTo(0, 4 * dpr); c.lineTo(-7 * dpr, 8 * dpr); c.closePath(); c.fill(); c.stroke(); c.restore();
@@ -1822,15 +2443,17 @@ mapC.addEventListener('wheel', (e) => {
   mapView.cx = u - (u - mapView.cx) * mapView.z / nz; mapView.cy = v - (v - mapView.cy) * mapView.z / nz; mapView.z = nz; drawMap();
 }, { passive: false });
 function openMap(open) {
+  if (open) unlockPointer();
   if (open) {
     G.state = 'map'; $('map').classList.remove('hide');
-    const [u, v] = worldToN(wxOf(truck.pos.x), wyOf(truck.pos.z)); mapView.cx = u; mapView.cy = v; mapView.z = Math.max(mapView.z, 3);
+    const [u, v] = worldToN(wxOf(focus().x), wyOf(focus().z)); mapView.cx = u; mapView.cy = v; mapView.z = Math.max(mapView.z, 3);
     drawMap();
   } else { G.state = 'drive'; $('map').classList.add('hide'); }
 }
 $('mclose').onclick = () => openMap(false);
 $('mclear').onclick = () => { G.waypoint = null; drawMap(); };
 $('mdrop').onclick = () => { if (!G.waypoint) { toast('Set a waypoint first'); return; } openMap(false); startAt(G.waypoint[0], G.waypoint[1], false, undefined, undefined, true); };
+$('mdropx').onclick = () => { if (!G.waypoint) { toast('Set a waypoint first'); return; } openMap(false); startAt(G.waypoint[0], G.waypoint[1], false, undefined, undefined, false, true); };
 
 /* ---------------- start / spawn ---------------- */
 const STARTS = [
@@ -1877,16 +2500,24 @@ let loadingWorld = false;
 let startSeq = 0;
 /* exact: a spot picked on the map. Live: the nearest real road of any kind to
    that spot. Otherwise: the nearest highway, then the real road there. */
-async function startAt(wx, wy, keepState, yawOverride, hOverride, exact) {
+// offroad: put the truck exactly at (wx, wy) on the ground, facing the way it faced before
+async function startAt(wx, wy, keepState, yawOverride, hOverride, exact, offroad) {
+  if (FOOT.on) { FOOT.on = false; FOOT.fly = false; unlockPointer(); }
   const resume = keepState && hOverride != null;
-  let rp = resume ? { x: wx, y: wy, h: hOverride, yaw: yawOverride } : nearestRoadPoint(wx, wy, true);
+  const here = () => ({ x: wx, y: wy, h: C.heightAt(wx, wy), yaw: truck.fwd ? Math.atan2(-truck.fwd.z, truck.fwd.x) : 0 });
+  let rp = resume ? { x: wx, y: wy, h: hOverride, yaw: yawOverride } : offroad ? here() : nearestRoadPoint(wx, wy, true);
   if (!rp && !(exact && LV.on)) { toast('No road found near there'); return; }
   if (LV.on) {
     const seq = ++startSeq, prevState = G.state;
     G.state = 'loading'; $('title').classList.remove('hide'); $('loading').classList.remove('hide');
     $('ltext').textContent = 'Fetching real elevation, roads and buildings…';
     let lp = null;
-    if (exact && !resume) {
+    if (offroad && !resume) {
+      await livePrefetch(wx, wy, 1600);   // real elevation under the drop point
+      if (seq !== startSeq) return;
+      lp = here();
+    }
+    if (exact && !resume && !lp) {
       await livePrefetch(wx, wy, 1600);
       if (seq !== startSeq) return;
       lp = nearestRoadPoint(wx, wy, false, 4000, true);
@@ -1913,7 +2544,7 @@ async function startAt(wx, wy, keepState, yawOverride, hOverride, exact) {
   region = C.regionAt(rp.x, rp.y);
   G.lastState = region.state; if (region.state && !region.state.includes(',')) G.states.add(region.state);
   G.weather.kind = pickWeather(region);
-  const W = WEATHERS[G.weather.kind]; G.weather.fog = W.fog; G.weather.dust = W.dust; G.weather.cloud = W.cloud;
+  const W = WEATHERS[G.weather.kind]; Object.assign(G.weather, { fog: W.fog, dust: W.dust, cloud: W.cloud, rain: W.rain, mood: W.mood });
   loadingWorld = true; G.state = 'loading';
   $('ltext').textContent = 'Building the world around you…';
   $('title').classList.remove('hide'); $('loading').classList.remove('hide');
@@ -1962,19 +2593,30 @@ $('title').addEventListener('click', (e) => {
 /* ---------------- pause & settings ---------------- */
 function setPause(p) {
   G.paused = p; $('pause').classList.toggle('hide', !p);
+  if (p) unlockPointer();
   if (p) {
     $('stats').innerHTML = `<b>${fmtDist(G.odo)}</b> driven over <b>${G.day}</b> ${G.day === 1 ? 'day' : 'days'}.<br>States crossed: <b>${[...G.states].join(', ') || 'none yet'}</b>.<br>Places searched: <b>${looted.size}</b>.`;
-    $('sUnits').value = SET.units; $('sQual').value = SET.qual; $('sTime').value = SET.time; $('sAssist').value = SET.assist; $('sRaid').value = SET.raid; $('sVol').value = SET.vol; $('sLive').value = SET.live;
+    $('sUnits').value = SET.units; $('sQual').value = SET.qual; $('sTime').value = SET.time; $('sAssist').value = SET.assist; $('sRaid').value = SET.raid; $('sVol').value = SET.vol; $('sLive').value = SET.live; $('sRes').value = SET.dynres; $('sVegCol').value = SET.vegcol;
   }
 }
 const applySettings = () => {
   SET.units = $('sUnits').value; SET.time = +$('sTime').value; SET.assist = +$('sAssist').value; SET.raid = +$('sRaid').value; SET.vol = +$('sVol').value;
-  const q = +$('sQual').value; if (q !== SET.qual) { SET.qual = q; Q = QUAL[q]; resize(); sun.shadow.mapSize.set(Q.shadow, Q.shadow); if (sun.shadow.map) { sun.shadow.map.dispose(); sun.shadow.map = null; } lodDirty = true; lastLodPos = { x: 1e12, y: 1e12 }; }
+  const q = +$('sQual').value;
+  if (q !== SET.qual) {
+    const aa = (SET.qual >= 1) !== (q >= 1);
+    SET.qual = q; Q = QUAL[q]; DR.scale = 1; resize();
+    sun.castShadow = Q.shadow > 0; sun.shadow.mapSize.set(Q.shadow || 512, Q.shadow || 512); if (sun.shadow.map) { sun.shadow.map.dispose(); sun.shadow.map = null; }
+    postSetup(); makeSkyCube();
+    // vegetation thinning applies to nodes built from now on (as before for Q.veg); the near distance at once
+    lodDirty = true; lastLodPos = { x: 1e12, y: 1e12 };
+    if (aa) toast('Shadow filtering changes after a reload', '', 3500);
+  }
+  SET.dynres = +$('sRes').value; SET.vegcol = +$('sVegCol').value;
   truck.assist = !!SET.assist; if (audio.master) audio.master.gain.value = SET.vol;
   if (+$('sLive').value !== SET.live) { SET.live = +$('sLive').value; toast('Map data changes after a reload', '', 3500); }
   store.set('settings', SET);
 };
-for (const id of ['sUnits', 'sQual', 'sTime', 'sAssist', 'sRaid', 'sVol', 'sLive']) $(id).addEventListener('input', applySettings);
+for (const id of ['sUnits', 'sQual', 'sTime', 'sAssist', 'sRaid', 'sVol', 'sLive', 'sRes', 'sVegCol']) $(id).addEventListener('input', applySettings);
 $('resume').onclick = () => setPause(false);
 $('toTitle').onclick = () => { saveGame(); setPause(false); G.state = 'title'; $('hud').classList.add('off'); $('title').classList.remove('hide'); $('loading').classList.add('hide'); $('pin').classList.add('hide'); buildTitle(store.get('save', null)); };
 $('skip').onclick = () => { G.time = 6.6; G.day++; G.water = Math.max(0, G.water - 25); setPause(false); toast('You sleep in the cab. Dawn.', '', 3500); };
@@ -1984,7 +2626,7 @@ let last = performance.now(), acc = 0, saveT = 10, frameN = 0;
 const FIXED = 1 / 120;
 const wind = new THREE.Vector3(2, 0, 1);
 function lodUpdate() {
-  const wx = wxOf(truck.pos.x), wy = wyOf(truck.pos.z);
+  const P = focus(), wx = wxOf(P.x), wy = wyOf(P.z);
   if (Math.hypot(wx - lastLodPos.x, wy - lastLodPos.y) > 24 || lodDirty) {
     if (Math.hypot(wx - lastLodPos.x, wy - lastLodPos.y) > 24) { computeDesired(wx, wy); lastLodPos = { x: wx, y: wy }; liveEvict(); }
     lodDirty = false;
@@ -1999,19 +2641,38 @@ function lodUpdate() {
   }
   dispatch();
 }
+// Dynamic resolution. Every 1.5 s look at the mean frame time while driving: below ~42 fps drop the render
+// scale one step (down to DR_MIN); after 6 s of steady ~55+ fps raise it one step. A drop blocks raising
+// for 30 s, so a scene that is just over budget does not bounce (each change reallocates the framebuffer).
+function dynRes(raw) {
+  if (!SET.dynres) { if (DR.scale !== 1) { DR.scale = 1; resize(); } return; }
+  if (G.state !== 'drive' || G.paused || raw > 0.5) return; // hidden tab, loading, map: not representative
+  DR.sum += raw; DR.n++;
+  if (DR.sum < 1.5) return;
+  const avg = DR.sum / DR.n; DR.sum = 0; DR.n = 0; DR.lock = Math.max(0, DR.lock - 1.5);
+  if (avg > 1 / 42 && DR.scale > DR_MIN) { DR.scale = Math.max(DR_MIN, +(DR.scale - 0.1).toFixed(2)); DR.good = 0; DR.lock = 30; resize(); }
+  else if (avg < 1 / 55 && DR.scale < 1) { if (++DR.good >= 4 && DR.lock <= 0) { DR.scale = Math.min(1, +(DR.scale + 0.1).toFixed(2)); DR.good = 0; resize(); } }
+  else DR.good = 0;
+}
 function frame(now) {
   requestAnimationFrame(frame);
-  const dt = Math.min(0.05, (now - last) / 1000); last = now;
+  const raw = (now - last) / 1000;
+  const dt = Math.min(0.05, raw); last = now;
+  dynRes(raw);
   frameN++;
   U.uTime.value += dt;
   if (pressed.has('Escape') && (G.state === 'drive' || G.paused)) setPause(!G.paused);
   if (pressed.has('KeyM') && (G.state === 'drive' || G.state === 'map') && !G.paused) openMap(G.state === 'drive');
   if (G.state === 'title') { pressed.clear(); return; }
   lodUpdate();
+  if (frameN % 4 === 0) updateVegLod();
   const wx = wxOf(truck.pos.x), wy = wyOf(truck.pos.z);
   if (G.state === 'drive' && !G.paused) {
-    if (pressed.has('KeyC')) { camMode = (camMode + 1) % 4; cineT = 0; toast(['Chase camera', 'Far chase camera', 'Hood camera', 'Roadside camera'][camMode], '', 1200); }
+    if (pressed.has('KeyC') && !FOOT.on) { camMode = (camMode + 1) % 4; cineT = 0; toast(['Chase camera', 'Far chase camera', 'Hood camera', 'Roadside camera'][camMode], '', 1200); }
     if (pressed.has('KeyL')) { lightsOn = !lightsOn; }
+    if (pressed.has('KeyQ') && !FOOT.on) { truck.boost = !truck.boost; toast(truck.boost ? 'Power mode on' : 'Power mode off', '', 1400); }
+    if (pressed.has('KeyX')) toggleFoot();
+    if (pressed.has('KeyZ')) toggleFly();
     if (pressed.has('KeyP')) $('hud').classList.toggle('off');
     if (pressed.has('KeyH')) audio.thump(3);
     if (pressed.has('KeyN')) {
@@ -2021,18 +2682,30 @@ function frame(now) {
       toast(audio.radioOn ? '♪ ' + audio.stations[audio.station].name : 'Radio off', '', 2000);
     }
     useItems();
-    truck.ctl = readControls(dt);
-    if (!truck.engineOn) truck.ctl.thr = 0;
-    refreshCarRoads(wx, wy);
+    // on foot: the truck waits on its handbrake; its physics only run while the player is near
+    // (road data is gathered around the player then, so bridges and roads stay solid underfoot)
+    let truckLive = true;
+    if (FOOT.on) {
+      truck.ctl = { thr: 0, brk: 0, steer: 0, hb: 1 };
+      updateFoot(dt);
+      refreshCarRoads(wxOf(FOOT.pos.x), wyOf(FOOT.pos.z));
+      truckLive = Math.hypot(FOOT.pos.x - truck.pos.x, FOOT.pos.z - truck.pos.z) < 45;
+      if (!truckLive) truck.v.set(0, 0, 0), truck.w.set(0, 0, 0);
+    } else {
+      truck.ctl = readControls(dt);
+      if (!truck.engineOn) truck.ctl.thr = 0;
+      refreshCarRoads(wx, wy);
+    }
     truck.surfCache = C.surfaceAt(wx, wy, truck.pos.y);
     if (truck.surfCache !== 3 && region.rough > 0.5 && (truck.up && truck.up.y < 0.9)) truck.surfCache = 1;
     acc += dt; let steps = 0;
     while (acc >= FIXED && steps < 8) {
       for (const v of vehicles) {
         if (v !== truck) { const vx = wxOf(v.pos.x), vy = wyOf(v.pos.z); v.surfCache = 1; }
+        else if (!truckLive) continue;
         v.step(FIXED);
       }
-      const hit = collideObstacles(truck); if (hit > 4) truck.impact = Math.max(truck.impact, hit);
+      const hit = truckLive ? collideObstacles(truck) : 0; if (hit > 4) truck.impact = Math.max(truck.impact, hit);
       for (const v of vehicles) if (v.ai) {
         collideObstacles(v);
         const h = collideCars(truck, v);
@@ -2047,8 +2720,9 @@ function frame(now) {
     // time
     G.time += dt * SET.time / 3600;
     if (G.time >= 24) { G.time -= 24; G.day++; }
-    // floating origin
-    if (Math.abs(truck.pos.x) > 2500 || Math.abs(truck.pos.z) > 2500) rebase(Math.round(wx / 1000) * 1000, Math.round(wy / 1000) * 1000);
+    // floating origin (follows the player on foot)
+    const fp = focus();
+    if (Math.abs(fp.x) > 2500 || Math.abs(fp.z) > 2500) rebase(Math.round(wxOf(fp.x) / 1000) * 1000, Math.round(wyOf(fp.z) / 1000) * 1000);
     if (truck.pos.y < -500) { const h = ground(truck.pos.x, truck.pos.z).h; truck.place(truck.pos.x, h + 2, truck.pos.z, 0); }
     if ((saveT -= dt) <= 0) { saveT = 10; saveGame(); }
   }
@@ -2088,17 +2762,18 @@ function frame(now) {
   }
   wind.set(Math.sin(U.uTime.value * 0.02) * 3, 0, Math.cos(U.uTime.value * 0.017) * 3).multiplyScalar(1 + U.uDust.value * 3);
   particles.update(dt, wind);
-  particles.mat.uniforms.uScale.value = window.innerHeight * 0.5 / Math.tan(camera.fov * Math.PI / 360);
+  particles.mat.uniforms.uScale.value = window.innerHeight * 0.5 / Math.tan(camera.fov * Math.PI / 360) * DR.scale; // point size is in buffer pixels
   if (G.state === 'drive' || G.state === 'loading' || G.state === 'map') {
     if (!G.paused) updateAtmosphere(dt);
-    updateCamera(dt, truck);
-    U.uFogBase.value = lerp(U.uFogBase.value, gq.h - 150, 0.02);
+    if (FOOT.on && G.state === 'drive') updateFootCamera(dt); else updateCamera(dt, truck);
+    const fq = FOOT.on ? ground(FOOT.pos.x, FOOT.pos.z).h : gq.h;
+    U.uFogBase.value = lerp(U.uFogBase.value, fq - 150, 0.02);
     audio.update(truck, dt, offroad);
     audio.radio(dt);
     if (G.state === 'drive') updateHUD(dt);
   }
   sky.position.copy(camera.position);
-  if (G.state !== 'loading') renderer.render(scene, camera);
+  if (G.state !== 'loading') { updateSkyCube(false); renderFrame(); }
 }
 
 /* ---------------- boot ---------------- */
@@ -2115,6 +2790,7 @@ function frame(now) {
     atlasURL = URL.createObjectURL(new Blob([bufs[4]], { type: 'image/jpeg' }));
     atlasImg = new Image(); atlasImg.src = atlasURL; await atlasImg.decode();
     $('tatlas').style.backgroundImage = `url(${atlasURL})`;
+    postSetup(); makeSkyCube();
     const nw = clamp((navigator.hardwareConcurrency || 4) - 1, 2, 6);
     for (let i = 0; i < nw; i++) {
       const w = new Worker('js/worker.js');
@@ -2132,7 +2808,7 @@ function frame(now) {
     }
     $('loading').classList.add('hide');
     buildTitle(store.get('save', null));
-    window.__dl = { openMap, mapView, drawMap, MT, raid: () => spawnRaider(), frameSim: (secs) => { for (let i = 0; i < secs * 30; i++) { updateRaiders(1 / 30); for (let k = 0; k < 4; k++) { for (const v of vehicles) v.step(FIXED); for (const v of vehicles) if (v.ai) { collideObstacles(v); collideCars(truck, v); } } } return vehicles.map(v => v.ai ? [+v.pos.distanceTo(truck.pos).toFixed(1), +v.speed.toFixed(1), v.hp, !!v.dead] : 'truck'); }, snap: () => { camInit = false; for (let i = 0; i < 90; i++) updateCamera(1 / 30, truck); lodDirty = true; lodUpdate(); }, sim: (secs, ctl) => { const out = []; const n = Math.round(secs / FIXED); for (let i = 0; i < n; i++) { const wx = wxOf(truck.pos.x), wy = wyOf(truck.pos.z); refreshCarRoads(wx, wy); if (i % 60 === 0) { truck.surfCache = C.surfaceAt(wx, wy, truck.pos.y); lodUpdate(); } truck.ctl = Object.assign({ thr: 0, brk: 0, steer: 0, hb: 0 }, typeof ctl === 'function' ? ctl(i * FIXED, truck) : ctl); truck.step(FIXED); collideObstacles(truck); if (Math.abs(truck.pos.x) > 2500 || Math.abs(truck.pos.z) > 2500) rebase(Math.round(wxOf(truck.pos.x) / 1000) * 1000, Math.round(wyOf(truck.pos.z) / 1000) * 1000); if (i % 120 === 0) out.push([+(i * FIXED).toFixed(1), +truck.speed.toFixed(1), truck.gear, Math.round(truck.rpm), +truck.up.y.toFixed(2), GQ.road ? 1 : 0, +(truck.pos.y - ground(truck.pos.x, truck.pos.z).h).toFixed(2)]); } return out; }, G, truck, C, NODES, scene, renderer, camera, startAt, STARTS, U, vehicles, setCam: (m) => { camMode = m; }, ground, wxOf, wyOf, region: () => region };
+    window.__dl = { openMap, mapView, drawMap, MT, raid: () => spawnRaider(), frameSim: (secs) => { for (let i = 0; i < secs * 30; i++) { updateRaiders(1 / 30); for (let k = 0; k < 4; k++) { for (const v of vehicles) v.step(FIXED); for (const v of vehicles) if (v.ai) { collideObstacles(v); collideCars(truck, v); } } } return vehicles.map(v => v.ai ? [+v.pos.distanceTo(truck.pos).toFixed(1), +v.speed.toFixed(1), v.hp, !!v.dead] : 'truck'); }, snap: () => { camInit = false; for (let i = 0; i < 90; i++) updateCamera(1 / 30, truck); lodDirty = true; lodUpdate(); }, sim: (secs, ctl) => { const out = []; const n = Math.round(secs / FIXED); for (let i = 0; i < n; i++) { const wx = wxOf(truck.pos.x), wy = wyOf(truck.pos.z); refreshCarRoads(wx, wy); if (i % 60 === 0) { truck.surfCache = C.surfaceAt(wx, wy, truck.pos.y); lodUpdate(); } truck.ctl = Object.assign({ thr: 0, brk: 0, steer: 0, hb: 0 }, typeof ctl === 'function' ? ctl(i * FIXED, truck) : ctl); truck.step(FIXED); collideObstacles(truck); if (Math.abs(truck.pos.x) > 2500 || Math.abs(truck.pos.z) > 2500) rebase(Math.round(wxOf(truck.pos.x) / 1000) * 1000, Math.round(wyOf(truck.pos.z) / 1000) * 1000); if (i % 120 === 0) out.push([+(i * FIXED).toFixed(1), +truck.speed.toFixed(1), truck.gear, Math.round(truck.rpm), +truck.up.y.toFixed(2), GQ.road ? 1 : 0, +(truck.pos.y - ground(truck.pos.x, truck.pos.z).h).toFixed(2)]); } return out; }, G, truck, C, NODES, scene, renderer, camera, startAt, STARTS, U, vehicles, setCam: (m) => { camMode = m; }, ground, wxOf, wyOf, region: () => region, sunVector, FOOT, updateFoot, toggleFoot, toggleFly, keys, pressed, findInteraction, OBST, WEATHERS, skyNow: () => { updateAtmosphere(0); updateSkyCube(true); updateEnv(true); }, postMat, frameRender: () => { updateSkyCube(false); renderFrame(); } };
     requestAnimationFrame(frame);
   } catch (e) {
     console.error(e);
