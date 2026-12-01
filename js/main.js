@@ -15,7 +15,7 @@ const store = {
   get(k, d) { try { const v = localStorage.getItem('dustline_' + k); return v == null ? d : JSON.parse(v); } catch (e) { return d; } },
   set(k, v) { try { localStorage.setItem('dustline_' + k, JSON.stringify(v)); } catch (e) { } }
 };
-const SET = Object.assign({ units: 'mph', qual: 1, time: 30, assist: 1, raid: 1, vol: 0.7, live: 1, dynres: 1 }, store.get('settings', {}));
+const SET = Object.assign({ units: 'mph', qual: 1, time: 30, assist: 1, raid: 1, vol: 0.7, live: 1, dynres: 1, vegcol: 1 }, store.get('settings', {}));
 // near: L0 vegetation within this distance (m) of the camera uses full-detail meshes and casts shadows,
 // the rest of L0 uses the mid meshes. thin: share of small vegetation (shrubs, rocks, dead trees) kept.
 // clouds: sky noise octaves. Index 3 (Very low) is listed first in the menu; indices stay stable for saves.
@@ -776,7 +776,7 @@ function buildNodeObjects(n, m) {
         if (v.type === 6 && sx < 1.4) continue;
         if (v.type === 7 && sy < 3.5) continue;
         const r = v.type === 6 ? sx * 0.55 : v.type === 0 ? 0.25 + sy * 0.012 : 0.3 + sy * 0.01;
-        addObstacle(n, { t: 'c', x: m.x0 + v.m[o + 12], y: m.y0 - v.m[o + 14], r, h: v.m[o + 13] + (v.type === 6 ? sx * 0.6 : 50), tree: v.type !== 6 });
+        addObstacle(n, { t: 'c', x: m.x0 + v.m[o + 12], y: m.y0 - v.m[o + 14], r, h: v.m[o + 13] + (v.type === 6 ? sx * 0.6 : 50), tree: v.type !== 6, veg: true });
       }
     }
   }
@@ -911,8 +911,12 @@ function refreshCarRoads(wx, wy) {
 }
 
 /* ---------------- vehicle ---------------- */
-const SURF = [ // grip, rolling resistance, name
-  { mu: 1.05, rr: 0.012, n: 'asphalt' }, { mu: 0.78, rr: 0.03, n: 'dirt' }, { mu: 0.62, rr: 0.07, n: 'sand' }, { mu: 0.48, rr: 0.04, n: 'snow' }, { mu: 0.8, rr: 0.035, n: 'grass' }];
+// mu: forward grip (driving, braking, climbing), lat: sideways grip as a share of mu.
+// Off-road keeps most of its forward grip, so hills can be climbed, but slides sideways more easily.
+const SURF = [ // grip, sideways share, rolling resistance, name
+  { mu: 1.02, lat: 0.95, rr: 0.012, n: 'asphalt' }, { mu: 0.86, lat: 0.8, rr: 0.03, n: 'dirt' }, { mu: 0.74, lat: 0.76, rr: 0.06, n: 'sand' },
+  { mu: 0.56, lat: 0.8, rr: 0.04, n: 'snow' }, { mu: 0.86, lat: 0.8, rr: 0.035, n: 'grass' }];
+const BOOST = 2.3;  // power mode: engine torque multiplier
 const GEARS = [-3.4, 3.3, 2.15, 1.5, 1.12, 0.86, 0.69], FINAL = 3.7;
 const _v1 = new THREE.Vector3(), _v2 = new THREE.Vector3(), _v3 = new THREE.Vector3(), _v4 = new THREE.Vector3(), _v5 = new THREE.Vector3(), _m3 = new THREE.Matrix3(), _q = new THREE.Quaternion();
 class Vehicle {
@@ -929,6 +933,8 @@ class Vehicle {
     this.steerA = 0; this.gear = 1; this.rpm = 900; this.shiftT = 0; this.power = o.power || 1; this.maxSteer = 0.62;
     this.driveF = 0; this.speed = 0; this.surf = 0; this.onRoad = false; this.airT = 0; this.mesh = o.mesh; this.impact = 0;
     this.lastHit = 0; this.engineOn = true; this.sideSlip = 0;
+    this.boost = false;   // power mode (player truck)
+    this.stab = o.stab !== false;  // arcade stability: slide limiter, steering help, anti-roll
   }
   place(x, y, z, yaw) {
     this.pos.set(x, y, z); this.q.setFromAxisAngle(_v1.set(0, 1, 0), yaw); this.v.set(0, 0, 0); this.w.set(0, 0, 0);
@@ -938,6 +944,36 @@ class Vehicle {
     this.fwd = (this.fwd || new THREE.Vector3()).set(1, 0, 0).applyQuaternion(this.q);
     this.up = (this.up || new THREE.Vector3()).set(0, 1, 0).applyQuaternion(this.q);
     this.right = (this.right || new THREE.Vector3()).set(0, 0, 1).applyQuaternion(this.q);
+  }
+  /* Arcade stability, on top of the tyre model (all in yaw/roll rates, so it never adds speed):
+     1. slide limiter: past ~22 deg of body slip (~50 deg on the handbrake) the rotation that makes
+        the slide worse is damped hard. Drifts hold their angle instead of spinning, and a panic
+        counter-steer cannot whip the truck round the other way.
+     2. steering help: yaw rate eases toward what the front wheels ask for (bicycle model, capped
+        by grip), so the truck turns in readily and settles after a slide.
+     3. roll damping: body roll motion is damped, so curbs and slides do not build up into a roll. */
+  stabilize(dt) {
+    const up = this.up, fwd = this.fwd, right = this.right;
+    const vf = this.v.dot(fwd), vs = this.v.dot(right), vh = Math.hypot(vf, vs);
+    const r = this.w.dot(up), hb = this.ctl.hb > 0;
+    let dr = 0;
+    if (vh > 3) {
+      const beta = Math.atan2(vs, Math.abs(vf)), lim = hb ? 1.15 : 0.38;
+      const over = Math.abs(beta) - lim;
+      // yaw rate r changes vs by vf*r: it grows the slide when r*vs*vf > 0
+      if (over > 0 && r * vs * vf > 0) dr -= r * (1 - Math.exp(-dt * (6 + 60 * over)));
+      if (!hb && vf > 2) {
+        const rMax = 9.81 * 0.95 / vh;
+        const rDes = clamp(-vf * Math.tan(this.steerA) / 3.0, -rMax, rMax);
+        dr += (rDes - r) * (1 - Math.exp(-dt * 2.2)) * clamp((vh - 3) / 5, 0, 1);
+      } else if (hb && Math.abs(this.ctl.steer) > 0.2 && vf > 4) {
+        // handbrake + steering: swing the tail round a little faster (tighter turns)
+        dr -= Math.sign(this.ctl.steer) * 2.4 * dt * clamp((vf - 4) / 6, 0, 1);
+      }
+    }
+    this.w.addScaledVector(up, dr);
+    const roll = this.w.dot(fwd);
+    this.w.addScaledVector(fwd, -roll * (1 - Math.exp(-dt * 3)));
   }
   applyImpulse(J, r) { // J world impulse at world offset r
     this.v.addScaledVector(J, 1 / this.mass);
@@ -956,7 +992,7 @@ class Vehicle {
     // steering, softened with speed
     const maxA = this.maxSteer / (1 + Math.abs(vf0) / 16);
     let tgt = this.ctl.steer * maxA;
-    if (this.assist && Math.abs(vf0) > 6) { const beta = Math.atan2(this.v.dot(right), Math.abs(vf0)); tgt = clamp(tgt + beta * 0.75, -this.maxSteer, this.maxSteer); }
+    if (this.assist && Math.abs(vf0) > 6) { const beta = Math.atan2(this.v.dot(right), Math.abs(vf0)); tgt = clamp(tgt + beta * 0.35, -this.maxSteer, this.maxSteer); } // light auto counter-steer; stabilize() does the rest
     this.steerA = damp(this.steerA, tgt, 9, dt);
     // engine & gearbox
     const g = GEARS[this.gear], wr = this.radius;
@@ -974,7 +1010,7 @@ class Vehicle {
     if (this.ctl.brk > 0.2 && vf0 < 0.6 && this.ctl.thr < 0.05 && this.gear !== 0) { this.revT = (this.revT || 0) + dt; if (this.revT > 0.25) { this.gear = 0; this.shiftT = 0.2; } } else this.revT = 0;
     if (this.gear === 0 && this.ctl.thr > 0.1 && vf0 > -0.6) { this.gear = 1; this.shiftT = 0.15; }
     const tc = (r) => 300 + 170 * Math.sin(clamp((r - 900) / 5000, 0, 1) * Math.PI * 0.95);
-    let torque = tc(this.rpm) * (this.gear === 0 ? this.ctl.brk : thr) * this.power;
+    let torque = tc(this.rpm) * (this.gear === 0 ? this.ctl.brk : thr) * this.power * (this.boost && this.gear !== 0 ? BOOST : 1);
     if (this.rpm > 6100 || this.shiftT > 0) torque = 0;
     if (this.gear === 0 && vf0 < -9) torque = 0;
     this.driveF = torque * g * FINAL * 0.88 / wr;
@@ -990,7 +1026,8 @@ class Vehicle {
       if (dist < maxL && up.y > 0.1) {
         grounded++;
         const comp = Math.min(maxL - dist, this.rest + 0.1);
-        const cv = (comp - w.prevComp) / dt; w.prevComp = comp; w.comp = comp;
+        // damper speed capped (a real damper's blow-off): a step in the ground jolts, it does not launch
+        const cv = clamp((comp - w.prevComp) / dt, -3, 3); w.prevComp = comp; w.comp = comp;
         let Fs = this.k * comp + (cv > 0 ? this.cb : this.cr) * cv;
         if (comp > this.rest * 0.85) Fs += (comp - this.rest * 0.85) * this.k * 10;
         Fs = Math.max(0, Fs);
@@ -1010,15 +1047,19 @@ class Vehicle {
         const S = SURF[w.surf];
         let mu = S.mu * (this.gripMul || 1);
         const Fz = Math.min(Fs, this.mass * 9.81 * 1.4);
-        // longitudinal
-        let Fx = this.driveF * (w.front ? 0.32 : 0.68) * 0.5;
+        // longitudinal. Traction control (arcade): the drive force stays under the grip, so throttle
+        // alone does not break the rear loose (still lets it slide once it is sideways)
+        let Fx = this.driveF * (w.front ? 0.4 : 0.6) * 0.5;
+        if (this.stab && !this.ctl.hb) Fx = clamp(Fx, -mu * Fz * 0.8, mu * Fz * 0.8);
         const bmax = 7200 * brkIn * (w.front ? 0.6 : 0.4) + (this.ctl.hb && !w.front ? 9000 : 0);
         Fx += -clamp(vf * 5000, -bmax, bmax);
         Fx -= clamp(vf * 3, -1, 1) * S.rr * Fz + (thr < 0.05 ? vf * 18 : 0);
         // lateral (Pacejka-like, falls off past the peak so the truck can slide)
         const alpha = Math.atan2(vs, Math.abs(vf) + 1.2);
-        let latMu = mu * (this.ctl.hb && !w.front ? 0.42 : 1);
-        let Fy = -latMu * Fz * Math.sin(1.45 * Math.atan(7.5 * alpha));
+        // rear a little grippier than the front: the truck pushes wide before it oversteers
+        let latMu = mu * S.lat * (w.front ? 1 : 1.06) * (this.ctl.hb && !w.front ? 0.45 : 1);
+        // peak near 15 deg, then only ~6% less grip when sliding (was ~25%): slides stay slides, not spins
+        let Fy = -latMu * Fz * Math.sin(1.3 * Math.atan(8.5 * alpha));
         const lowS = clamp(Math.abs(vf) / 4, 0, 1);
         Fy = lerp(-clamp(vs * Fz * 1.1, -latMu * Fz, latMu * Fz), Fy, lowS);
         // friction circle
@@ -1029,7 +1070,13 @@ class Vehicle {
         w.slip = Math.abs(vs) + w.slipL / 2500;
         const Fxw = up.x * Fs + fx * Fx + sx * Fy, Fyw = up.y * Fs + fy * Fx + sy * Fy, Fzw = up.z * Fs + fz * Fx + sz * Fy;
         F.x += Fxw; F.y += Fyw; F.z += Fzw;
-        Tq.x += ry * Fzw - rz * Fyw; Tq.y += rz * Fxw - rx * Fzw; Tq.z += rx * Fyw - ry * Fxw;
+        // suspension force at the contact point; tyre forces act as if from lower down (arcade
+        // anti-roll: cornering and slides lean the body much less, so they do not tip it over)
+        const ru = rx * up.x + ry * up.y + rz * up.z, lowr = this.stab ? 0.65 : 0;
+        const qx = rx - up.x * ru * lowr, qy = ry - up.y * ru * lowr, qz = rz - up.z * ru * lowr;
+        const tx_ = fx * Fx + sx * Fy, ty_ = fy * Fx + sy * Fy, tz_ = fz * Fx + sz * Fy;
+        const sxw = up.x * Fs, syw = up.y * Fs, szw = up.z * Fs;
+        Tq.x += ry * szw - rz * syw + qy * tz_ - qz * ty_; Tq.y += rz * sxw - rx * szw + qz * tx_ - qx * tz_; Tq.z += rx * syw - ry * sxw + qx * ty_ - qy * tx_;
         w.spin = vf / this.radius + (w.slipL > 0 && !w.front ? Math.sign(this.driveF) * 8 : 0);
       } else { w.contact = false; w.comp = 0; w.prevComp = 0; w.slip = 0; w.spin *= 0.99; if (!w.front && thr > 0.1) w.spin += thr * 2; }
       w.rot += w.spin * dt;
@@ -1062,6 +1109,7 @@ class Vehicle {
     this.v.addScaledVector(F, dt / this.mass);
     this.invIw(Tq); this.w.addScaledVector(Tq, dt);
     this.w.multiplyScalar(grounded ? 0.999 : 0.9995);
+    if (this.stab && grounded >= 3) this.stabilize(dt);
     if (!grounded) { // light air control
       _v3.copy(right).multiplyScalar(this.ctl.thr - this.ctl.brk).addScaledVector(up, -this.ctl.steer * 0.8); this.w.addScaledVector(_v3, dt * 1.2);
     }
@@ -1082,7 +1130,7 @@ function collideObstacles(veh) {
     for (let kx = k0x; kx <= k1x; kx++) for (let ky = k0y; ky <= k1y; ky++) {
       const arr = OBST.get(okey(kx, ky)); if (!arr) continue;
       for (const o of arr) {
-        if (veh.pos.y > o.h + 0.5) continue;
+        if (veh.pos.y > o.h + 0.5 || (o.veg && !SET.vegcol)) continue;   // trees and rocks can be switched off
         let nx, ny, pen;
         if (o.t === 'c') {
           const dx = cx - o.x, dy = cy - o.y, d = Math.hypot(dx, dy);
@@ -1346,6 +1394,7 @@ function readControls(dt) {
     if (p.buttons[3] && p.buttons[3].pressed && !p._y) pressed.add('KeyC'); p._y = p.buttons[3] && p.buttons[3].pressed;
     if (p.buttons[9] && p.buttons[9].pressed && !p._s) pressed.add('Escape'); p._s = p.buttons[9] && p.buttons[9].pressed;
     if (p.buttons[8] && p.buttons[8].pressed && !p._b) pressed.add('KeyM'); p._b = p.buttons[8] && p.buttons[8].pressed;
+    if (p.buttons[1] && p.buttons[1].pressed && !p._pw) pressed.add('KeyQ'); p._pw = p.buttons[1] && p.buttons[1].pressed;
   }
   return { thr, brk, steer: st, hb };
 }
@@ -1593,7 +1642,7 @@ function survival(dt) {
   const gameSec = dt * SET.time;
   // fuel
   if (G.fuel > 0) {
-    G.fuel -= (0.00035 + truck.ctl.thr * (truck.rpm / 6000) * 0.0145) * dt;
+    G.fuel -= (0.00035 + truck.ctl.thr * (truck.rpm / 6000) * 0.0145 * (truck.boost ? 1.5 : 1)) * dt;  // power mode drinks a bit more
     if (G.fuel <= 0) { G.fuel = 0; toast('Out of fuel. Pour in a jerry can (F) or search wrecks nearby.', 'warn', 6000); }
   }
   truck.engineOn = G.fuel > 0 && G.cond > 0;
@@ -1747,6 +1796,7 @@ function updateHUD(dt) {
   $('unit').textContent = SET.units === 'mph' ? 'mph' : 'km/h';
   $('gear').textContent = !truck.engineOn ? '—' : truck.gear === 0 ? 'R' : truck.speed < 0.3 && truck.ctl.thr < 0.05 ? 'N' : truck.gear;
   $('rpm').firstChild.style.width = clamp(truck.rpm / 6300 * 100, 0, 100) + '%';
+  $('pow').classList.toggle('hide', !truck.boost);
   const meter = (id, v, max, txt) => { const el = $(id); el.querySelector('i').style.width = clamp(v / max * 100, 0, 100) + '%'; el.querySelector('span').textContent = txt; el.classList.toggle('low', v / max < 0.18); };
   meter('mfuel', G.fuel, G.tank, Math.round(G.fuel) + ' L'); meter('mwater', G.water, 100, Math.round(G.water) + '%'); meter('mcond', G.cond, 100, Math.round(G.cond) + '%');
   $('icans').textContent = G.inv.cans; $('ibot').textContent = G.inv.bottles; $('iscrap').textContent = G.inv.scrap; $('itapes').textContent = G.inv.tapes;
@@ -1931,6 +1981,7 @@ function openMap(open) {
 $('mclose').onclick = () => openMap(false);
 $('mclear').onclick = () => { G.waypoint = null; drawMap(); };
 $('mdrop').onclick = () => { if (!G.waypoint) { toast('Set a waypoint first'); return; } openMap(false); startAt(G.waypoint[0], G.waypoint[1], false, undefined, undefined, true); };
+$('mdropx').onclick = () => { if (!G.waypoint) { toast('Set a waypoint first'); return; } openMap(false); startAt(G.waypoint[0], G.waypoint[1], false, undefined, undefined, false, true); };
 
 /* ---------------- start / spawn ---------------- */
 const STARTS = [
@@ -1977,16 +2028,23 @@ let loadingWorld = false;
 let startSeq = 0;
 /* exact: a spot picked on the map. Live: the nearest real road of any kind to
    that spot. Otherwise: the nearest highway, then the real road there. */
-async function startAt(wx, wy, keepState, yawOverride, hOverride, exact) {
+// offroad: put the truck exactly at (wx, wy) on the ground, facing the way it faced before
+async function startAt(wx, wy, keepState, yawOverride, hOverride, exact, offroad) {
   const resume = keepState && hOverride != null;
-  let rp = resume ? { x: wx, y: wy, h: hOverride, yaw: yawOverride } : nearestRoadPoint(wx, wy, true);
+  const here = () => ({ x: wx, y: wy, h: C.heightAt(wx, wy), yaw: truck.fwd ? Math.atan2(-truck.fwd.z, truck.fwd.x) : 0 });
+  let rp = resume ? { x: wx, y: wy, h: hOverride, yaw: yawOverride } : offroad ? here() : nearestRoadPoint(wx, wy, true);
   if (!rp && !(exact && LV.on)) { toast('No road found near there'); return; }
   if (LV.on) {
     const seq = ++startSeq, prevState = G.state;
     G.state = 'loading'; $('title').classList.remove('hide'); $('loading').classList.remove('hide');
     $('ltext').textContent = 'Fetching real elevation, roads and buildings…';
     let lp = null;
-    if (exact && !resume) {
+    if (offroad && !resume) {
+      await livePrefetch(wx, wy, 1600);   // real elevation under the drop point
+      if (seq !== startSeq) return;
+      lp = here();
+    }
+    if (exact && !resume && !lp) {
       await livePrefetch(wx, wy, 1600);
       if (seq !== startSeq) return;
       lp = nearestRoadPoint(wx, wy, false, 4000, true);
@@ -2064,7 +2122,7 @@ function setPause(p) {
   G.paused = p; $('pause').classList.toggle('hide', !p);
   if (p) {
     $('stats').innerHTML = `<b>${fmtDist(G.odo)}</b> driven over <b>${G.day}</b> ${G.day === 1 ? 'day' : 'days'}.<br>States crossed: <b>${[...G.states].join(', ') || 'none yet'}</b>.<br>Places searched: <b>${looted.size}</b>.`;
-    $('sUnits').value = SET.units; $('sQual').value = SET.qual; $('sTime').value = SET.time; $('sAssist').value = SET.assist; $('sRaid').value = SET.raid; $('sVol').value = SET.vol; $('sLive').value = SET.live; $('sRes').value = SET.dynres;
+    $('sUnits').value = SET.units; $('sQual').value = SET.qual; $('sTime').value = SET.time; $('sAssist').value = SET.assist; $('sRaid').value = SET.raid; $('sVol').value = SET.vol; $('sLive').value = SET.live; $('sRes').value = SET.dynres; $('sVegCol').value = SET.vegcol;
   }
 }
 const applySettings = () => {
@@ -2079,12 +2137,12 @@ const applySettings = () => {
     lodDirty = true; lastLodPos = { x: 1e12, y: 1e12 };
     if (aa) toast('Anti-aliasing and shadow filtering change after a reload', '', 3500);
   }
-  SET.dynres = +$('sRes').value;
+  SET.dynres = +$('sRes').value; SET.vegcol = +$('sVegCol').value;
   truck.assist = !!SET.assist; if (audio.master) audio.master.gain.value = SET.vol;
   if (+$('sLive').value !== SET.live) { SET.live = +$('sLive').value; toast('Map data changes after a reload', '', 3500); }
   store.set('settings', SET);
 };
-for (const id of ['sUnits', 'sQual', 'sTime', 'sAssist', 'sRaid', 'sVol', 'sLive', 'sRes']) $(id).addEventListener('input', applySettings);
+for (const id of ['sUnits', 'sQual', 'sTime', 'sAssist', 'sRaid', 'sVol', 'sLive', 'sRes', 'sVegCol']) $(id).addEventListener('input', applySettings);
 $('resume').onclick = () => setPause(false);
 $('toTitle').onclick = () => { saveGame(); setPause(false); G.state = 'title'; $('hud').classList.add('off'); $('title').classList.remove('hide'); $('loading').classList.add('hide'); $('pin').classList.add('hide'); buildTitle(store.get('save', null)); };
 $('skip').onclick = () => { G.time = 6.6; G.day++; G.water = Math.max(0, G.water - 25); setPause(false); toast('You sleep in the cab. Dawn.', '', 3500); };
@@ -2138,6 +2196,7 @@ function frame(now) {
   if (G.state === 'drive' && !G.paused) {
     if (pressed.has('KeyC')) { camMode = (camMode + 1) % 4; cineT = 0; toast(['Chase camera', 'Far chase camera', 'Hood camera', 'Roadside camera'][camMode], '', 1200); }
     if (pressed.has('KeyL')) { lightsOn = !lightsOn; }
+    if (pressed.has('KeyQ')) { truck.boost = !truck.boost; toast(truck.boost ? 'Power mode on' : 'Power mode off', '', 1400); }
     if (pressed.has('KeyP')) $('hud').classList.toggle('off');
     if (pressed.has('KeyH')) audio.thump(3);
     if (pressed.has('KeyN')) {

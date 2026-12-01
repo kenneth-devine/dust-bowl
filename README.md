@@ -65,17 +65,18 @@ Key ideas:
 - **Floating origin.** The scene re-centres every 2.5 km, so float32 precision holds anywhere on the continent. Shader noise uses a world offset modulo 8192 m, so textures stay continuous across re-centres.
 - **Live tiles, deterministic nodes.** The fetcher worker decodes each tile once; the main thread installs it into its own core and every build worker in the same order. A node is queued until every tile it needs (`C.liveNeeds`) is loaded or has failed, so all cores build identical meshes. Failed tiles fall back to the baked data.
 - **Physics on the rendered mesh.** Level-0 nodes return their height grid. The truck samples the same triangles that are drawn, plus the road profile for the paved surface and bridge decks.
-- **Truck.** Raycast suspension, Pacejka-style lateral grip with fall-off past the peak (so it slides), friction circle (power oversteer), handbrake, AWD with rear bias, 6-speed auto, surface grip (asphalt, dirt, sand, snow, grass), drift assist (counter-steer by body slip angle), body-ground contact for rollovers.
+- **Truck.** Raycast suspension (damper speed capped, so steps jolt but do not launch), Pacejka-style lateral grip with a gentle fall-off past the peak (slides stay slides), friction circle, traction control, handbrake, AWD 40/60, 6-speed auto, power mode (Q: 2.3× torque), surface grip with separate forward and sideways grip (asphalt, dirt, sand, snow, grass). Arcade stability in `Vehicle.stabilize()`: a slide limiter (~22° body slip, ~66° on the handbrake), gentle yaw help toward the steering, roll damping, and tyre forces applied low so the truck does not tip in corners. Roads that meet at grade blend their heights.
 - **Vegetation LOD.** Level-0 nodes hold each plant type twice over the same instance buffers: full meshes (with shadows) within 90–260 m of the camera by quality, ~3.5× lighter mid meshes beyond. Levels 1–2 use far meshes; level 3+ has none.
 - **Atmosphere.** Physically-flavoured sky (sun, moon, stars, Milky Way haze, clouds), height fog with sun inscattering on every material, PMREM environment from the sky, weather states (clear, haze, cloudy, overcast, mist, dust storm), day/night with real sun position for the latitude.
 
 ## Controls
 
-W A S D / arrows drive · Space handbrake · E search / collect water · F jerry can · G drink · V repair · R recover · C camera · L lights · N radio · M atlas · P hide HUD · Esc pause. Gamepad supported.
+W A S D / arrows drive · Space handbrake · Q power mode · E search / collect water · F jerry can · G drink · V repair · R recover · C camera · L lights · N radio · M atlas · P hide HUD · Esc pause. Gamepad supported (B toggles power mode). In the atlas (M), click to set a waypoint, then drop the truck at the nearest road or exactly at the waypoint for off-road exploring. Settings can turn off collisions with trees and rocks.
 
 ## Testing
 
 - `node test_core.js` – builds nodes at known places and prints timings and counts, checks that the road surface under the wheels has no steps on grades, then runs offline checks of the live path with synthetic tiles (bridge across a tile cut, determinism, overpass physics). Without Node, on macOS: `jsc test_core.js -- <dir with dem.bin layers.bin lines.bin>` (`jsc` lives in `/System/Library/Frameworks/JavaScriptCore.framework/Versions/Current/Helpers/`).
+- `python3 tools/handling.py [lon,lat] [tests]` – handling manoeuvres (spins, flips, handbrake, top speed, climbs). `python3 tools/ride.py "lon,lat;…"` – ride comfort on real roads.
 - `python3 tools/cdp.py look <lon,lat> <out.png> [--sim s] [--cam c] [--hour h] [--clear 1] [--live 0|1]` – screenshot after a scripted drive. Python standard library only, drives Chrome over the DevTools protocol (no Node needed). `CHROME_ARGS` passes extra flags, e.g. a host-resolver rule to test offline fallback.
 
 `tools/` also has the original puppeteer-core scripts:

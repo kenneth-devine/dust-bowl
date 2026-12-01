@@ -679,13 +679,16 @@ C.heightAt = function (x, y) {
    also within the road width, and on a grade it is higher or lower than the surface, which
    made a 10 m staircase under the wheels on every hill. Segments of a line are contiguous
    in seg (gather adds them line by line). */
+const RU_H = [], RU_M = [];
 C.roadUnder = function (seg, px, py, yMax) {
-  NR.k = -1; let best = -1e9;
+  NR.k = -1; let best = -1e9, nc = 0;
   let line = -1, lk = -1, ld = 1e9, lt = 0, lside = 0;
   const flush = () => {
     if (lk < 0) return;
     const h = mix(seg.ha[lk], seg.hb[lk], lt);
-    if (h <= yMax && h > best) { best = h; NR.k = lk; NR.d = ld; NR.t = lt; NR.h = h; NR.side = lside; }
+    if (h > yMax) return;
+    RU_H[nc] = h; RU_M[nc] = RW[seg.cls[lk]] + 0.4 - ld; nc++;   // height, depth inside the road edge
+    if (h > best) { best = h; NR.k = lk; NR.d = ld; NR.t = lt; NR.h = h; NR.side = lside; }
   };
   for (let k = 0; k < seg.n; k++) {
     if (seg.line[k] !== line) { flush(); line = seg.line[k]; lk = -1; ld = 1e9; }
@@ -700,6 +703,14 @@ C.roadUnder = function (seg, px, py, yMax) {
     lk = k; ld = dist; lt = t; lside = ex * qy - ey * qx > 0 ? 1 : -1;
   }
   flush();
+  // roads that meet at grade (within 2 m: not an overpass) rarely agree on their height (baked
+  // profiles are smoothed line by line): blend them by how far inside each road the point is,
+  // so a junction is a ramp, not a step. A road fades in from its edge over 6 m.
+  if (nc > 1) {
+    let sw = 0, sh = 0;
+    for (let i = 0; i < nc; i++) if (best - RU_H[i] < 2) { const w = clamp(RU_M[i] / 6, 0, 1); sw += w; sh += w * RU_H[i]; }
+    if (sw > 1e-6) NR.h = sh / sw;
+  }
   return NR.k;
 };
 

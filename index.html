@@ -41,6 +41,7 @@ button{font:inherit;color:inherit;cursor:pointer}
 .spdu{display:flex;flex-direction:column;gap:6px;padding-bottom:4px}
 #unit{font-size:13px;color:var(--dim)}
 #gear{font-size:22px;font-weight:800;color:var(--amber)}
+#pow{font-size:11px;font-weight:800;letter-spacing:.12em;color:#1a1208;background:var(--amber);border-radius:3px;padding:1px 5px;margin-left:6px;vertical-align:middle}
 #rpm{width:150px;height:4px;background:rgba(255,255,255,.15);border-radius:2px;overflow:hidden;margin-top:2px}
 #rpm>i{display:block;height:100%;width:30%;background:var(--bone)}
 .br{position:absolute;right:22px;bottom:20px;width:230px;display:flex;flex-direction:column;gap:9px;text-shadow:0 1px 3px rgba(0,0,0,.7)}
@@ -127,7 +128,7 @@ h1 small{display:block;font-size:15px;font-style:normal;font-weight:400;color:va
   <div id="prompt" class="hide"><kbd>E</kbd><span id="ptext"></span><i id="prog"></i></div>
   <div class="bl">
     <div id="spd">0</div>
-    <div class="spdu"><span id="gear">N</span><span id="unit">mph</span><div id="rpm"><i></i></div></div>
+    <div class="spdu"><span id="gear">N</span><span id="unit">mph</span><span id="pow" class="hide">POWER</span><div id="rpm"><i></i></div></div>
   </div>
   <div class="br">
     <div class="meter" id="mfuel"><b>Fuel</b><div class="bar"><i></i></div><span></span></div>
@@ -153,7 +154,7 @@ h1 small{display:block;font-size:15px;font-style:normal;font-weight:400;color:va
 <div id="map" class="screen hide">
   <canvas id="mapc"></canvas>
   <div class="mapbar"><h2>Road atlas</h2><span class="hint" id="maphint">Drag to pan, scroll to zoom. Click to set a waypoint.</span><span class="sp"></span>
-    <button class="btn" id="mclear">Clear waypoint</button><button class="btn" id="mdrop">Drop truck at waypoint</button><button class="btn pri" id="mclose">Back to the road <kbd>M</kbd></button></div>
+    <button class="btn" id="mclear">Clear waypoint</button><button class="btn" id="mdrop" title="Teleport to the road nearest the waypoint">Drop at nearest road</button><button class="btn" id="mdropx" title="Teleport to the exact waypoint, for off-road exploring">Drop exactly here</button><button class="btn pri" id="mclose">Back to the road <kbd>M</kbd></button></div>
   <div id="mapinfo"></div>
 </div>
 
@@ -168,6 +169,7 @@ h1 small{display:block;font-size:15px;font-style:normal;font-weight:400;color:va
       <label class="set">Resolution<select id="sRes"><option value="1">Auto (lower it to keep the frame rate)</option><option value="0">Always full</option></select></label>
       <label class="set">Time of day speed<select id="sTime"><option value="0">Frozen</option><option value="1">Real time</option><option value="30">1 day = 48 min</option><option value="120">1 day = 12 min</option></select></label>
       <label class="set">Drift assist<select id="sAssist"><option value="1">On</option><option value="0">Off</option></select></label>
+      <label class="set">Hit trees and rocks<select id="sVegCol"><option value="1">On</option><option value="0">Off (drive through them)</option></select></label>
       <label class="set">Raiders<select id="sRaid"><option value="1">Rare</option><option value="0">Off</option></select></label>
       <label class="set">Sound volume<input id="sVol" type="range" min="0" max="1" step="0.05" value="0.7"></label>
       <label class="set">Map data<select id="sLive"><option value="1">Live (real roads, buildings, 30 m relief)</option><option value="0">Built-in (offline)</option></select></label>
@@ -178,6 +180,7 @@ h1 small{display:block;font-size:15px;font-style:normal;font-weight:400;color:va
       <div class="keys">
         <kbd>W A S D</kbd><span>Drive, steer, brake and reverse (arrows work too)</span>
         <kbd>Space</kbd><span>Handbrake, for drifts</span>
+        <kbd>Q</kbd><span>Power mode: much more torque, for straights and steep climbs</span>
         <kbd>E</kbd><span>Hold to search wrecks, husks and pumps, or to collect water</span>
         <kbd>F</kbd><span>Pour a jerry can into the tank</span>
         <kbd>G</kbd><span>Drink a bottle of water</span>
@@ -190,7 +193,7 @@ h1 small{display:block;font-size:15px;font-style:normal;font-weight:400;color:va
         <kbd>P</kbd><span>Hide the HUD for photos</span>
         <kbd>Esc</kbd><span>Pause</span>
       </div>
-      <p class="hint">A gamepad works: left stick steers, triggers drive and brake, A is the handbrake. Drag the mouse to look around.</p>
+      <p class="hint">A gamepad works: left stick steers, triggers drive and brake, A is the handbrake, B toggles power mode. Drag the mouse to look around.</p>
     </div>
   </div>
 </div>
