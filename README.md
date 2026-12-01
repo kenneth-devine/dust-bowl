@@ -66,6 +66,7 @@ Key ideas:
 - **Live tiles, deterministic nodes.** The fetcher worker decodes each tile once; the main thread installs it into its own core and every build worker in the same order. A node is queued until every tile it needs (`C.liveNeeds`) is loaded or has failed, so all cores build identical meshes. Failed tiles fall back to the baked data.
 - **Physics on the rendered mesh.** Level-0 nodes return their height grid. The truck samples the same triangles that are drawn, plus the road profile for the paved surface and bridge decks.
 - **Truck.** Raycast suspension, Pacejka-style lateral grip with fall-off past the peak (so it slides), friction circle (power oversteer), handbrake, AWD with rear bias, 6-speed auto, surface grip (asphalt, dirt, sand, snow, grass), drift assist (counter-steer by body slip angle), body-ground contact for rollovers.
+- **Vegetation LOD.** Level-0 nodes hold each plant type twice over the same instance buffers: full meshes (with shadows) within 90–260 m of the camera by quality, ~3.5× lighter mid meshes beyond. Levels 1–2 use far meshes; level 3+ has none.
 - **Atmosphere.** Physically-flavoured sky (sun, moon, stars, Milky Way haze, clouds), height fog with sun inscattering on every material, PMREM environment from the sky, weather states (clear, haze, cloudy, overcast, mist, dust storm), day/night with real sun position for the latitude.
 
 ## Controls
@@ -91,6 +92,6 @@ W A S D / arrows drive · Space handbrake · E search / collect water · F jerry
 - Tunnels are driven over the top of the mountain (no terrain holes yet).
 - Bridges longer than 1.2 km are elevated over water but otherwise follow the DEM away from their ends.
 - Where some tiles failed to download, the baked map shows through with visible seams.
-- Heavy scenes reach 2–4 M triangles. Use Low quality on integrated GPUs.
+- Dense forests reach ~1.5 M triangles on Medium (shadow pass included). On integrated GPUs use Low or Very low (no shadows, no MSAA). Resolution → Auto lowers the render scale (down to 60%) when the frame rate falls below ~42 fps.
 
 See `CLAUDE.md` for the roadmap to full-resolution live data.

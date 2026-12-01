@@ -15,25 +15,34 @@ const store = {
   get(k, d) { try { const v = localStorage.getItem('dustline_' + k); return v == null ? d : JSON.parse(v); } catch (e) { return d; } },
   set(k, v) { try { localStorage.setItem('dustline_' + k, JSON.stringify(v)); } catch (e) { } }
 };
-const SET = Object.assign({ units: 'mph', qual: 1, time: 30, assist: 1, raid: 1, vol: 0.7, live: 1 }, store.get('settings', {}));
+const SET = Object.assign({ units: 'mph', qual: 1, time: 30, assist: 1, raid: 1, vol: 0.7, live: 1, dynres: 1 }, store.get('settings', {}));
+// near: L0 vegetation within this distance (m) of the camera uses full-detail meshes and casts shadows,
+// the rest of L0 uses the mid meshes. thin: share of small vegetation (shrubs, rocks, dead trees) kept.
+// clouds: sky noise octaves. Index 3 (Very low) is listed first in the menu; indices stay stable for saves.
 const QUAL = [
-  { radius: 42000, lodk: 0.95, shadow: 1024, dpr: 1, veg: 0.6 },
-  { radius: 72000, lodk: 1.15, shadow: 2048, dpr: 1.5, veg: 1 },
-  { radius: 110000, lodk: 1.4, shadow: 4096, dpr: 2, veg: 1 }
+  { radius: 42000, lodk: 0.95, shadow: 1024, dpr: 1, veg: 0.6, near: 120, thin: 0.6, clouds: 4 },
+  { radius: 72000, lodk: 1.15, shadow: 2048, dpr: 1.5, veg: 1, near: 170, thin: 1, clouds: 5 },
+  { radius: 110000, lodk: 1.4, shadow: 4096, dpr: 2, veg: 1, near: 260, thin: 1, clouds: 5 },
+  { radius: 42000, lodk: 0.8, shadow: 0, dpr: 1, veg: 0.5, near: 90, thin: 0.4, clouds: 3 }
 ];
+if (!QUAL[SET.qual]) SET.qual = 1;
 let Q = QUAL[SET.qual];
 
 /* ---------------- renderer ---------------- */
 const canvas = $('gl');
-const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, logarithmicDepthBuffer: true, powerPreference: 'high-performance' });
+// MSAA and the shadow filter are fixed when the context is made: they follow the quality at boot
+const renderer = new THREE.WebGLRenderer({ canvas, antialias: SET.qual !== 3, logarithmicDepthBuffer: true, powerPreference: 'high-performance' });
 renderer.toneMapping = THREE.ACESFilmicToneMapping;
 renderer.toneMappingExposure = 0.92;
 renderer.shadowMap.enabled = true;
-renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+renderer.shadowMap.type = SET.qual >= 1 ? THREE.PCFSoftShadowMap : THREE.PCFShadowMap;
 const scene = new THREE.Scene();
 const camera = new THREE.PerspectiveCamera(62, 1, 0.3, 200000);
+// dynamic resolution: scale (<= 1) on top of the quality's pixel ratio, see dynRes()
+const DR = { scale: 1, sum: 0, n: 0, good: 0, lock: 0 };
+const DR_MIN = 0.6;
 function resize() {
-  renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, Q.dpr));
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, Q.dpr) * DR.scale);
   renderer.setSize(window.innerWidth, window.innerHeight, false);
   camera.aspect = window.innerWidth / window.innerHeight; camera.updateProjectionMatrix();
 }
@@ -95,11 +104,11 @@ function patch(mat, o = {}) {
 
 /* ---------------- sky ---------------- */
 const skyMat = new THREE.ShaderMaterial({
-  uniforms: U, depthWrite: false, depthTest: false, side: THREE.BackSide,
+  uniforms: U, defines: { CLOUD_OCT: Q.clouds }, depthWrite: false, depthTest: false, side: THREE.BackSide,
   vertexShader: `varying vec3 vDir; void main(){ vDir = position; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`,
   fragmentShader: `uniform float uTime; uniform float uCloud; uniform float uNight; uniform vec3 uMoonDir; varying vec3 vDir;
   ${GL_ATMO}${GL_NOISE}
-  float fbm(vec2 p){ float s=0.0,a=0.5; for(int i=0;i<5;i++){ s+=a*vn(p,4096.0); p*=2.03; a*=0.5; } return s; }
+  float fbm(vec2 p){ float s=0.0,a=0.5; for(int i=0;i<CLOUD_OCT;i++){ s+=a*vn(p,4096.0); p*=2.03; a*=0.5; } return s; }
   void main(){
     vec3 d = normalize(vDir);
     vec3 c = skyBase(d);
@@ -151,8 +160,8 @@ function updateEnv(force) {
 
 /* ---------------- lights ---------------- */
 const sun = new THREE.DirectionalLight(0xffffff, 3);
-sun.castShadow = true;
-sun.shadow.mapSize.set(Q.shadow, Q.shadow);
+sun.castShadow = Q.shadow > 0;
+sun.shadow.mapSize.set(Q.shadow || 512, Q.shadow || 512);
 const SH = 130;
 Object.assign(sun.shadow.camera, { left: -SH, right: SH, top: SH, bottom: -SH, near: 1, far: 1400 });
 sun.shadow.bias = -0.0004; sun.shadow.normalBias = 0.6;
@@ -381,6 +390,54 @@ VEG_FAR[1] = merge([[jitter(T(new THREE.IcosahedronGeometry(0.4, 0), 0, 0.62, 0)
 VEG_FAR[2] = VEG_GEO[2]; VEG_FAR[3] = merge([[T(new THREE.IcosahedronGeometry(0.5, 0), 0, 0.3, 0).scale(1, 0.75, 1), 1]]);
 VEG_FAR[4] = merge([[T(new THREE.CylinderGeometry(0.08, 0.08, 1, 4, 1, true), 0, 0.5, 0), 1]]); VEG_FAR[5] = VEG_GEO[5];
 VEG_FAR[6] = merge([[new THREE.IcosahedronGeometry(0.6, 0), 1]]); VEG_FAR[7] = merge([[T(new THREE.IcosahedronGeometry(0.45, 0), 0, 0.55, 0), 1]]); VEG_FAR[8] = VEG_GEO[8];
+// mid versions: L0 vegetation beyond Q.near. Same silhouettes as the near meshes, about 3-4x fewer triangles
+// (open cylinders/cones, icosahedra without subdivision). Near: conifer 83, broadleaf 260 tris; mid: 36, 66.
+const VEG_MID = [];
+VEG_MID[0] = merge([[T(new THREE.CylinderGeometry(0.035, 0.05, 0.3, 3, 1, true), 0, 0.15, 0), 0],
+  [T(new THREE.ConeGeometry(0.5, 0.42, 5, 1, true), 0, 0.36, 0), 1], [T(new THREE.ConeGeometry(0.4, 0.38, 5, 1, true), 0, 0.6, 0), 1], [T(new THREE.ConeGeometry(0.28, 0.36, 5, 1, true), 0, 0.82, 0), 1]]);
+VEG_MID[1] = merge([[T(new THREE.CylinderGeometry(0.04, 0.07, 0.5, 3, 1, true), 0, 0.25, 0), 0],
+  [jitter(T(new THREE.IcosahedronGeometry(0.38, 0), 0, 0.66, 0), 0.1, 3), 1], [jitter(T(new THREE.IcosahedronGeometry(0.28, 0), 0.2, 0.55, 0.12), 0.08, 4), 1], [jitter(T(new THREE.IcosahedronGeometry(0.26, 0), -0.18, 0.58, -0.14), 0.08, 5), 1]]);
+{
+  const parts = [[T(new THREE.CylinderGeometry(0.03, 0.07, 1, 4, 1, true), 0, 0.5, 0), 0]];
+  const r = C.rng(9);
+  for (let i = 0; i < 5; i++) { const b = new THREE.CylinderGeometry(0.012, 0.025, 0.4, 3, 1, true); b.translate(0, 0.2, 0); b.rotateZ(0.5 + r() * 0.6); b.rotateY(r() * 6.28); b.translate(0, 0.45 + r() * 0.45, 0); parts.push([b, 0]); }
+  VEG_MID[2] = merge(parts);
+}
+VEG_MID[3] = VEG_FAR[3];
+{
+  const p = [[T(new THREE.CylinderGeometry(0.075, 0.085, 1, 5), 0, 0.5, 0), 1]];
+  for (const [s, h, l] of [[1, 0.45, 0.3], [-1, 0.55, 0.25]]) {
+    p.push([T(new THREE.CylinderGeometry(0.05, 0.05, 0.16, 4, 1, true).rotateZ(Math.PI / 2), s * 0.12, h, 0), 1]);
+    p.push([T(new THREE.CylinderGeometry(0.05, 0.055, l, 4), s * 0.2, h + l / 2, 0), 1]);
+  }
+  VEG_MID[4] = merge(p);
+}
+{
+  const p = [[T(new THREE.CylinderGeometry(0.06, 0.09, 0.6, 4, 1, true), 0, 0.3, 0), 0]];
+  const r = C.rng(15);
+  for (let i = 0; i < 4; i++) {
+    const a = r() * 6.28, l = 0.3 + r() * 0.2;
+    const b = new THREE.CylinderGeometry(0.04, 0.05, l, 3, 1, true); b.translate(0, l / 2, 0); b.rotateZ(0.6); b.rotateY(a); b.translate(0, 0.55, 0); p.push([b, 0]);
+    const tip = new THREE.OctahedronGeometry(0.13, 0); tip.scale(1, 1.3, 1);
+    tip.translate(Math.sin(0.6) * l * Math.cos(-a) * -1, 0.55 + Math.cos(0.6) * l, Math.sin(0.6) * l * Math.sin(-a) * -1);
+    p.push([tip, 1]);
+  }
+  VEG_MID[5] = merge(p);
+}
+VEG_MID[6] = VEG_FAR[6];
+VEG_MID[7] = merge([[T(new THREE.CylinderGeometry(0.04, 0.06, 0.3, 3, 1, true), 0, 0.15, 0), 0], [T(new THREE.IcosahedronGeometry(0.45, 0), 0, 0.55, 0), 1]]);
+{
+  const p = [];
+  for (let i = 0; i < 3; i++) p.push([T(new THREE.CylinderGeometry(0.03, 0.04, 0.32, 4, 1, true), Math.sin(i / 3 * 1.2) * 0.05, 0.16 + i * 0.31, 0), 0]);
+  for (let i = 0; i < 9; i++) {
+    const f = new THREE.PlaneGeometry(0.5, 0.09, 2, 1);
+    const ps = f.attributes.position; for (let k = 0; k < ps.count; k++) { const x = ps.getX(k) + 0.25; ps.setXYZ(k, x, ps.getY(k) - x * x * 0.9, ps.getZ(k)); }
+    f.rotateX(-Math.PI / 2 + 0.2); f.rotateY(i / 9 * 6.28); f.translate(0.05, 0.95, 0); p.push([f, 1]);
+  }
+  VEG_MID[8] = merge(p);
+}
+// far nodes (L1, L2) used the full meshes for these three; the mid ones read the same at that range
+VEG_FAR[2] = VEG_MID[2]; VEG_FAR[5] = VEG_MID[5]; VEG_FAR[8] = VEG_MID[8];
 // husk variants: unit box with broken top
 function huskGeo(seed, jag) {
   const g = new THREE.BoxGeometry(1, 1, 1, 4, 8, 4); g.translate(0, 0.5, 0);
@@ -618,12 +675,47 @@ function onWorker(w, e) {
 }
 function instanced(geo, mat, mats, cols, cast, recv) {
   const n = mats.length / 16;
-  const im = new THREE.InstancedMesh(geo, mat, n);
+  const im = new THREE.InstancedMesh(geo, mat, 0); // 0: don't allocate a matrix buffer we replace at once
+  im.count = n;
   im.instanceMatrix = new THREE.InstancedBufferAttribute(mats, 16);
   if (cols) im.instanceColor = new THREE.InstancedBufferAttribute(cols, 3);
   im.castShadow = !!cast; im.receiveShadow = recv !== false;
   im.computeBoundingSphere();
   return im;
+}
+// second view of the same instances with another mesh (shares the GPU buffers and bounds)
+function twin(im, geo) {
+  const t = new THREE.InstancedMesh(geo, im.material, 0);
+  t.count = im.count; t.instanceMatrix = im.instanceMatrix; t.instanceColor = im.instanceColor;
+  t.boundingSphere = im.boundingSphere; t.receiveShadow = im.receiveShadow; t.castShadow = false;
+  return t;
+}
+// keep a stable share of small vegetation on low settings (hash of the position, so it does not flicker)
+const THIN = new Set([2, 3, 6]);
+function thinVeg(v) {
+  if (Q.thin >= 1 || !THIN.has(v.type)) return v;
+  const keep = [];
+  for (let q = 0; q < v.n; q++) {
+    const h = Math.sin(v.m[q * 16 + 12] * 12.9898 + v.m[q * 16 + 14] * 78.233) * 43758.5453;
+    if (h - Math.floor(h) < Q.thin) keep.push(q);
+  }
+  if (keep.length === v.n) return v;
+  const m = new Float32Array(keep.length * 16), c = new Float32Array(keep.length * 3);
+  keep.forEach((q, i) => { m.set(v.m.subarray(q * 16, q * 16 + 16), i * 16); c.set(v.c.subarray(q * 3, q * 3 + 3), i * 3); });
+  return { type: v.type, n: keep.length, m, c };
+}
+// L0 vegetation: full meshes (and shadows) near the camera, mid meshes further out. Hysteresis avoids flicker.
+function updateVegLod() {
+  const wx = wxOf(camera.position.x), wy = wyOf(camera.position.z);
+  for (const n of shown) {
+    if (!n.vegNear) continue;
+    const dx = Math.max(n.x0 - wx, 0, wx - n.x0 - n.size), dy = Math.max(n.y0 - wy, 0, wy - n.y0 - n.size);
+    const d = Math.hypot(dx, dy), near = n.vegIsNear ? d < Q.near + 25 : d < Q.near;
+    if (near === n.vegIsNear) continue;
+    n.vegIsNear = near;
+    for (const im of n.vegNear) im.visible = near;
+    for (const im of n.vegMid) im.visible = !near;
+  }
 }
 function addObstacle(n, o) {
   const r = o.r || Math.max(o.hx, o.hy);
@@ -669,10 +761,15 @@ function buildNodeObjects(n, m) {
     bg.setIndex(new THREE.BufferAttribute(m.bridge.idx, 1)); bg.computeBoundingSphere();
     const bm = new THREE.Mesh(bg, bridgeMat); bm.castShadow = true; bm.receiveShadow = true; g.add(bm);
   }
-  if (m.veg) for (const v of m.veg) {
-    if (Q.veg < 1 && n.l > 0 && v.type !== 0 && v.type !== 1) continue;
-    const im = instanced((n.l === 0 ? VEG_GEO : VEG_FAR)[v.type], vegMat, v.m, v.c, n.l === 0 && v.type !== 3, n.l <= 1);
-    g.add(im);
+  if (m.veg) for (const v0 of m.veg) {
+    if (Q.veg < 1 && n.l > 0 && v0.type !== 0 && v0.type !== 1) continue;
+    const v = thinVeg(v0);
+    if (!v.n) continue;
+    if (n.l === 0) {
+      const im = instanced(VEG_GEO[v.type], vegMat, v.m, v.c, v.type !== 3, true), mid = twin(im, VEG_MID[v.type]);
+      im.visible = false; g.add(im, mid);
+      (n.vegNear ||= []).push(im); (n.vegMid ||= []).push(mid); n.vegIsNear = false;
+    } else g.add(instanced(VEG_FAR[v.type], vegMat, v.m, v.c, false, n.l <= 1));
     if (n.l === 0 && (v.type <= 2 || v.type === 4 || v.type === 5 || v.type === 7 || v.type === 8 || v.type === 6)) {
       for (let q = 0; q < v.n; q++) {
         const o = q * 16, sx = Math.hypot(v.m[o], v.m[o + 1], v.m[o + 2]), sy = Math.hypot(v.m[o + 4], v.m[o + 5], v.m[o + 6]);
@@ -739,6 +836,9 @@ function buildNodeObjects(n, m) {
   if (m.heights) L0.set(n.ix + ',' + n.iy, { h: m.heights, x0: m.x0, y0: m.y0 });
   for (const s of n.loot) LOOT.set(s.id, s);
   g.position.set(m.x0 - O.x, 0, -(m.y0 - O.y));
+  // nodes never move except on rebase: skip the per-frame matrix work for them and their meshes
+  g.traverse(o => { o.matrixAutoUpdate = false; });
+  g.updateMatrix();
   n.group = g;
   scene.add(g);
 }
@@ -752,12 +852,12 @@ function disposeNode(n) {
   if (n.loot) for (const s of n.loot) LOOT.delete(s.id);
   NODES.delete(n.key); shown.delete(n);
 }
-const SHARED = new Set([...VEG_GEO, ...VEG_FAR, ...HUSK_GEO, CANOPY_GEO, ...WRECK_GEO, POLE_GEO]);
+const SHARED = new Set([...VEG_GEO, ...VEG_FAR, ...VEG_MID, ...HUSK_GEO, CANOPY_GEO, ...WRECK_GEO, POLE_GEO]);
 const isShared = (g) => SHARED.has(g);
 function rebase(nx, ny) {
   const dx = nx - O.x, dy = ny - O.y;
   O.x = nx; O.y = ny;
-  for (const n of NODES.values()) if (n.group) n.group.position.set(n.x0 - O.x, 0, -(n.y0 - O.y));
+  for (const n of NODES.values()) if (n.group) { n.group.position.set(n.x0 - O.x, 0, -(n.y0 - O.y)); n.group.updateMatrix(); }
   for (const v of vehicles) { v.pos.x -= dx; v.pos.z += dy; }
   camPos.x -= dx; camPos.z += dy; camera.position.x -= dx; camera.position.z += dy;
   cine.x -= dx; cine.z += dy;
@@ -1420,7 +1520,7 @@ function updateAtmosphere(dt) {
   sun.color.setRGB(useSun ? sunCol.x : 0.5, useSun ? sunCol.y : 0.58, useSun ? sunCol.z : 0.8);
   sun.intensity = useSun ? 2.2 * sstep(-0.04, 0.08, e) : 0.25 * night;
   const tp = truck.pos;
-  const snap = 2 * SH / Q.shadow;
+  const snap = 2 * SH / (Q.shadow || 512);
   const cx = Math.round(tp.x / snap) * snap, cz = Math.round(tp.z / snap) * snap;
   sun.target.position.set(cx, tp.y, cz);
   sun.position.set(cx + ld.x * 600, tp.y + Math.max(ld.y, 0.05) * 600, cz + ld.z * 600);
@@ -1431,9 +1531,9 @@ function updateAtmosphere(dt) {
   // headlights at dusk
   const dark = e < 0.04 || W.fog > 1.5e-4;
   const want = lightsOn || dark;
-  for (const h of headL) h.intensity = want ? 260 : 0;
+  for (const h of headL) { h.intensity = want ? 260 : 0; h.visible = want; } // invisible: not in the shaders at all
   truckModel.hl.emissiveIntensity = want ? 4 : 0;
-  cabLight.intensity = night > 0.5 ? 0.6 : 0;
+  cabLight.intensity = night > 0.5 ? 0.6 : 0; cabLight.visible = night > 0.5;
   updateEnv(false);
 }
 
@@ -1964,17 +2064,27 @@ function setPause(p) {
   G.paused = p; $('pause').classList.toggle('hide', !p);
   if (p) {
     $('stats').innerHTML = `<b>${fmtDist(G.odo)}</b> driven over <b>${G.day}</b> ${G.day === 1 ? 'day' : 'days'}.<br>States crossed: <b>${[...G.states].join(', ') || 'none yet'}</b>.<br>Places searched: <b>${looted.size}</b>.`;
-    $('sUnits').value = SET.units; $('sQual').value = SET.qual; $('sTime').value = SET.time; $('sAssist').value = SET.assist; $('sRaid').value = SET.raid; $('sVol').value = SET.vol; $('sLive').value = SET.live;
+    $('sUnits').value = SET.units; $('sQual').value = SET.qual; $('sTime').value = SET.time; $('sAssist').value = SET.assist; $('sRaid').value = SET.raid; $('sVol').value = SET.vol; $('sLive').value = SET.live; $('sRes').value = SET.dynres;
   }
 }
 const applySettings = () => {
   SET.units = $('sUnits').value; SET.time = +$('sTime').value; SET.assist = +$('sAssist').value; SET.raid = +$('sRaid').value; SET.vol = +$('sVol').value;
-  const q = +$('sQual').value; if (q !== SET.qual) { SET.qual = q; Q = QUAL[q]; resize(); sun.shadow.mapSize.set(Q.shadow, Q.shadow); if (sun.shadow.map) { sun.shadow.map.dispose(); sun.shadow.map = null; } lodDirty = true; lastLodPos = { x: 1e12, y: 1e12 }; }
+  const q = +$('sQual').value;
+  if (q !== SET.qual) {
+    const aa = (SET.qual !== 3) !== (q !== 3) || (SET.qual >= 1) !== (q >= 1);
+    SET.qual = q; Q = QUAL[q]; DR.scale = 1; resize();
+    sun.castShadow = Q.shadow > 0; sun.shadow.mapSize.set(Q.shadow || 512, Q.shadow || 512); if (sun.shadow.map) { sun.shadow.map.dispose(); sun.shadow.map = null; }
+    skyMat.defines.CLOUD_OCT = Q.clouds; skyMat.needsUpdate = true;
+    // vegetation thinning applies to nodes built from now on (as before for Q.veg); the near distance at once
+    lodDirty = true; lastLodPos = { x: 1e12, y: 1e12 };
+    if (aa) toast('Anti-aliasing and shadow filtering change after a reload', '', 3500);
+  }
+  SET.dynres = +$('sRes').value;
   truck.assist = !!SET.assist; if (audio.master) audio.master.gain.value = SET.vol;
   if (+$('sLive').value !== SET.live) { SET.live = +$('sLive').value; toast('Map data changes after a reload', '', 3500); }
   store.set('settings', SET);
 };
-for (const id of ['sUnits', 'sQual', 'sTime', 'sAssist', 'sRaid', 'sVol', 'sLive']) $(id).addEventListener('input', applySettings);
+for (const id of ['sUnits', 'sQual', 'sTime', 'sAssist', 'sRaid', 'sVol', 'sLive', 'sRes']) $(id).addEventListener('input', applySettings);
 $('resume').onclick = () => setPause(false);
 $('toTitle').onclick = () => { saveGame(); setPause(false); G.state = 'title'; $('hud').classList.add('off'); $('title').classList.remove('hide'); $('loading').classList.add('hide'); $('pin').classList.add('hide'); buildTitle(store.get('save', null)); };
 $('skip').onclick = () => { G.time = 6.6; G.day++; G.water = Math.max(0, G.water - 25); setPause(false); toast('You sleep in the cab. Dawn.', '', 3500); };
@@ -1999,15 +2109,31 @@ function lodUpdate() {
   }
   dispatch();
 }
+// Dynamic resolution. Every 1.5 s look at the mean frame time while driving: below ~42 fps drop the render
+// scale one step (down to DR_MIN); after 6 s of steady ~55+ fps raise it one step. A drop blocks raising
+// for 30 s, so a scene that is just over budget does not bounce (each change reallocates the framebuffer).
+function dynRes(raw) {
+  if (!SET.dynres) { if (DR.scale !== 1) { DR.scale = 1; resize(); } return; }
+  if (G.state !== 'drive' || G.paused || raw > 0.5) return; // hidden tab, loading, map: not representative
+  DR.sum += raw; DR.n++;
+  if (DR.sum < 1.5) return;
+  const avg = DR.sum / DR.n; DR.sum = 0; DR.n = 0; DR.lock = Math.max(0, DR.lock - 1.5);
+  if (avg > 1 / 42 && DR.scale > DR_MIN) { DR.scale = Math.max(DR_MIN, +(DR.scale - 0.1).toFixed(2)); DR.good = 0; DR.lock = 30; resize(); }
+  else if (avg < 1 / 55 && DR.scale < 1) { if (++DR.good >= 4 && DR.lock <= 0) { DR.scale = Math.min(1, +(DR.scale + 0.1).toFixed(2)); DR.good = 0; resize(); } }
+  else DR.good = 0;
+}
 function frame(now) {
   requestAnimationFrame(frame);
-  const dt = Math.min(0.05, (now - last) / 1000); last = now;
+  const raw = (now - last) / 1000;
+  const dt = Math.min(0.05, raw); last = now;
+  dynRes(raw);
   frameN++;
   U.uTime.value += dt;
   if (pressed.has('Escape') && (G.state === 'drive' || G.paused)) setPause(!G.paused);
   if (pressed.has('KeyM') && (G.state === 'drive' || G.state === 'map') && !G.paused) openMap(G.state === 'drive');
   if (G.state === 'title') { pressed.clear(); return; }
   lodUpdate();
+  if (frameN % 4 === 0) updateVegLod();
   const wx = wxOf(truck.pos.x), wy = wyOf(truck.pos.z);
   if (G.state === 'drive' && !G.paused) {
     if (pressed.has('KeyC')) { camMode = (camMode + 1) % 4; cineT = 0; toast(['Chase camera', 'Far chase camera', 'Hood camera', 'Roadside camera'][camMode], '', 1200); }
@@ -2088,7 +2214,7 @@ function frame(now) {
   }
   wind.set(Math.sin(U.uTime.value * 0.02) * 3, 0, Math.cos(U.uTime.value * 0.017) * 3).multiplyScalar(1 + U.uDust.value * 3);
   particles.update(dt, wind);
-  particles.mat.uniforms.uScale.value = window.innerHeight * 0.5 / Math.tan(camera.fov * Math.PI / 360);
+  particles.mat.uniforms.uScale.value = window.innerHeight * 0.5 / Math.tan(camera.fov * Math.PI / 360) * DR.scale; // point size is in buffer pixels
   if (G.state === 'drive' || G.state === 'loading' || G.state === 'map') {
     if (!G.paused) updateAtmosphere(dt);
     updateCamera(dt, truck);
