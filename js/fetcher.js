@@ -15,6 +15,10 @@
      fuel: Float64Array  [x, y] per fuel station
      cov:  { n, cls:Uint8Array (ground type, see coverClass), fo:Uint32Array(n+1) ring range per
              polygon, ro:Uint32Array ring point ranges, xy:Float64Array }  z14 only, even-odd fill
+     wat:  { n, cls:Uint8Array (1 ocean, 2 lake, 3 river, 4 pond), fo, ro, xy as cov,
+             sh:Uint8Array per point: 1 if the edge to the next point is a real shore (not the tile clip) }
+     ways: { n, cls:Uint8Array (1 river, 2 canal, 3 stream), off:Uint32Array(n+1), xy:Float64Array }
+             waterway lines, clipped to the tile like the roads (no copies in the tile buffer)
    ===================================================================== */
 importScripts('core.js');
 const C = self.WorldCore;
@@ -354,7 +358,66 @@ async function vecTile(z, x, y) {
     }
   }
   out.cov = { n: cc.length, cls: Uint8Array.from(cc), fo: Uint32Array.from(fo), ro: Uint32Array.from(ro), xy: Float64Array.from(cxy) };
+
+  /* water polygons. MVT clips them to the tile plus a 64-unit buffer: edges on that clip line are not shores. */
+  const wc = [], wfo = [0], wro = [0], wxy = [], wsh = [];
+  const WL = layers.water;
+  if (WL) {
+    const sc = 4096 / WL.extent, lo = -64 / sc, hi = (4096 + 64) / sc;
+    const clipE = (a, b) => (a === b && (a <= lo || a >= hi));
+    for (const f of features(WL)) {
+      if (f.type !== 3) continue;
+      const c = waterClass(f.props); if (!c) continue;
+      let nr = 0;
+      for (const ring of parts(f.geom)) {
+        if (ring.length < 8) continue;
+        for (let i = 0; i < ring.length; i += 2) {
+          const w = toWorld(X0 + ring[i] * sc, Y0 + ring[i + 1] * sc); wxy.push(w[0], w[1]);
+          const j = i + 2 < ring.length ? i + 2 : i;
+          wsh.push(j === i || clipE(ring[i], ring[j]) || clipE(ring[i + 1], ring[j + 1]) ? 0 : 1);
+        }
+        wro.push(wxy.length / 2); nr++;
+      }
+      if (nr) { wc.push(c); wfo.push(wro.length - 1); }
+    }
+  }
+  out.wat = { n: wc.length, cls: Uint8Array.from(wc), fo: Uint32Array.from(wfo), ro: Uint32Array.from(wro), xy: Float64Array.from(wxy), sh: Uint8Array.from(wsh) };
+
+  /* waterway lines (rivers too narrow for a polygon, canals, streams); dry and buried ones are skipped */
+  const kc = [], koff = [0], kxy = [];
+  const KL = layers.waterway;
+  if (KL) {
+    const sc = 4096 / KL.extent;
+    for (const f of features(KL)) {
+      if (f.type !== 2 || f.props.intermittent === 1 || f.props.brunnel === 'tunnel') continue;
+      const c = { river: 1, canal: 2, stream: 3 }[String(f.props.class || '')]; if (!c) continue;
+      for (const pt of parts(f.geom)) {
+        if (pt.length < 4) continue;
+        const g = new Array(pt.length);
+        for (let i = 0; i < pt.length; i += 2) { g[i] = X0 + Math.round(pt[i] * sc); g[i + 1] = Y0 + Math.round(pt[i + 1] * sc); }
+        const pieces = []; clipLine(g, X0, Y0, X1, Y1, pieces);
+        for (const P of pieces) {
+          if (P.length < 4) continue;
+          for (let i = 0; i < P.length; i += 2) { const w = toWorld(P[i], P[i + 1]); kxy.push(w[0], w[1]); }
+          kc.push(c); koff.push(kxy.length / 2);
+        }
+      }
+    }
+  }
+  out.ways = { n: kc.length, cls: Uint8Array.from(kc), off: Uint32Array.from(koff), xy: Float64Array.from(kxy) };
   return out;
+}
+
+/* OpenMapTiles water class -> game water class (WAT_* in core.js). Dry (intermittent) lakes and ponds are
+   left out: most are desert playas, which the ground cover already shows. */
+function waterClass(p) {
+  const c = String(p.class || '');
+  if (c === 'ocean') return 1;
+  if (p.intermittent === 1) return 0;
+  if (c === 'lake') return 2;
+  if (c === 'river') return 3;
+  if (c === 'pond') return 4;
+  return 0;   // swimming pools, docks, ...
 }
 
 /* landcover class -> game ground type (the numbers match COV_* in core.js; later = wins on overlap) */
@@ -508,7 +571,8 @@ self.onmessage = async (e) => {
   } else if (m.type === 'vec') {
     waiting.push({ key: m.key, pri: m.pri, run: async () => {
       let data = null; try { data = await vecTile(m.z, m.x, m.y); } catch (err) { console.error('vec', m.z, m.x, m.y, err); }
-      const tr = data ? [data.roads.cls.buffer, data.roads.br.buffer, data.roads.off.buffer, data.roads.xy.buffer, data.roads.cs.buffer, data.roads.ce.buffer, data.bld.buffer, data.fuel.buffer, data.cov.cls.buffer, data.cov.fo.buffer, data.cov.ro.buffer, data.cov.xy.buffer] : [];
+      const tr = data ? [data.roads.cls.buffer, data.roads.br.buffer, data.roads.off.buffer, data.roads.xy.buffer, data.roads.cs.buffer, data.roads.ce.buffer, data.bld.buffer, data.fuel.buffer, data.cov.cls.buffer, data.cov.fo.buffer, data.cov.ro.buffer, data.cov.xy.buffer,
+        data.wat.cls.buffer, data.wat.fo.buffer, data.wat.ro.buffer, data.wat.xy.buffer, data.wat.sh.buffer, data.ways.cls.buffer, data.ways.off.buffer, data.ways.xy.buffer] : [];
       self.postMessage({ type: 'vec', key: m.key, z: m.z, x: m.x, y: m.y, data }, tr);
     } });
     pump();

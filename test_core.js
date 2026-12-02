@@ -81,11 +81,21 @@ C.setLive(true);
 const D2R = Math.PI / 180, lon0 = -114.89, lat0 = 39.25;
 const merc = (lon, lat, z) => { const n = 256 * 2 ** z, s = Math.sin(lat * D2R); return [(lon + 180) / 360 * n, (0.5 - Math.log((1 + s) / (1 - s)) / (4 * Math.PI)) * n]; };
 const pxLon = (px, z) => px / (256 * 2 ** z) * 360 - 180;
+const pyLat = (py, z) => Math.atan(Math.sinh(Math.PI * (1 - 2 * py / (256 * 2 ** z)))) / D2R;
 const [mx] = merc(lon0, lat0, 14), tx = Math.floor(mx / 256), ty = Math.floor(merc(lon0, lat0, 14)[1] / 256);
+const LAKE = { h: 1990, half: 200 };
+[LAKE.x, LAKE.y] = C.fwd(pxLon((tx + 0.5) * 256, 14) - 0.005, pyLat((ty + 0.5) * 256, 14));
 const lonB = pxLon((tx + 1) * 256, 14);                     // east edge of tile A = west edge of tile B
 const [bx0, by0] = C.fwd(lonB, lat0);
 // terrain: gentle slope with a 25 m deep, ~200 m wide valley along the tile border
-const demH = (z, gx, gy) => { const lon = pxLon(gx + 0.5, z), dxm = (lon - lonB) * 111320 * Math.cos(lat0 * D2R); return 2000 + gy * 0 + 0.004 * dxm - 25 * Math.exp(-((dxm / 110) ** 2)); };
+// plus a lake in the west of tile A: flat at LAKE.h out to 190 m (the polygon reaches 200 m: real DEMs and OSM
+// shorelines disagree by a few metres), banks rising to the plain outside
+const demBase = (z, gx, gy) => { const lon = pxLon(gx + 0.5, z), dxm = (lon - lonB) * 111320 * Math.cos(lat0 * D2R); return 2000 + 0.004 * dxm - 25 * Math.exp(-((dxm / 110) ** 2)); };
+const demH = (z, gx, gy) => {
+  const b = demBase(z, gx, gy), [wx, wy] = C.fwd(pxLon(gx + 0.5, z), pyLat(gy + 0.5, z));
+  const e = Math.max(Math.abs(wx - LAKE.x), Math.abs(wy - LAKE.y));
+  return e < 190 ? LAKE.h : Math.min(b, LAKE.h + (e - 190) * 0.1);
+};
 const demTile = (z, x, y) => { const h = new Float32Array(65536); for (let j = 0; j < 256; j++) for (let i = 0; i < 256; i++) h[j * 256 + i] = demH(z, x * 256 + i, y * 256 + j); return h; };
 // one east-west road crossing the border on a 360 m bridge; the two tiles cut it 0.6 m apart (as real tiles do)
 const P = (dxm, jit) => [bx0 + dxm, by0 + (jit || 0)];
@@ -106,6 +116,11 @@ const sq = (cx, cy, h) => [cx - h, cy - h, cx + h, cy - h, cx + h, cy + h, cx - 
 const SAND = { cx: bx0 - 350, cy: by0 + 520 }, HOLE = 80, HALF = 450;
 const ringsA = [sq(SAND.cx, SAND.cy, HALF), sq(SAND.cx, SAND.cy, HOLE)];
 tileA.cov = { n: 1, cls: Uint8Array.from([C.COV.SAND]), fo: Uint32Array.from([0, 2]), ro: Uint32Array.from([0, 5, 10]), xy: Float64Array.from(ringsA.flat()) };
+{ // lake: a square ring, counter-clockwise; edge q runs from point q to q+1. The east edge (index 1) is a "clip" edge.
+  const L = LAKE, h = L.half, ring = [L.x - h, L.y - h, L.x + h, L.y - h, L.x + h, L.y + h, L.x - h, L.y + h, L.x - h, L.y - h];
+  tileA.wat = { n: 1, cls: Uint8Array.from([C.WAT.LAKE]), fo: Uint32Array.from([0, 1]), ro: Uint32Array.from([0, 5]), xy: Float64Array.from(ring), sh: Uint8Array.from([1, 0, 1, 1, 0]) };
+  tileA.ways = { n: 1, cls: Uint8Array.from([3]), off: Uint32Array.from([0, 2]), xy: Float64Array.from([L.x + 40, L.y + 330, L.x + 40, L.y + 700]) };
+}
 const tileB = { roads: roads([
   { pts: [P(0, 0.6), P(180)], cls: 1, br: 1, name: 'US 50', cs: kA, ce: -1 },
   { pts: [P(180), P(600)], cls: 1, br: 0, name: 'US 50', cs: -1, ce: -1 }]), bld: new Float64Array(0), fuel: new Float64Array(0) };
@@ -114,7 +129,8 @@ const install = (order) => {
   for (const k of C.LIVE.dem.keys()) C.dropDem(k);
   for (const k of [...C.LIVE.vec.keys()]) C.dropVec(k);
   const need = new Set();
-  for (const lv of [0, 1, 2]) { const S = 256 * 2 ** lv, n = C.liveNeeds(lv, Math.floor((bx0 - 40) / S), Math.floor(by0 / S)); n.dem.forEach(k => need.add('d' + k)); n.vec.forEach(k => need.add('v' + k)); }
+  for (const [px, py] of [[bx0 - 40, by0], [LAKE.x, LAKE.y], [LAKE.x - 200, LAKE.y], [LAKE.x + 200, LAKE.y], [LAKE.x, LAKE.y + 330], [LAKE.x, LAKE.y + 500]])
+    for (const lv of [0, 1, 2, 3]) { const S = 256 * 2 ** lv, n = C.liveNeeds(lv, Math.floor(px / S), Math.floor(py / S)); n.dem.forEach(k => need.add('d' + k)); n.vec.forEach(k => need.add('v' + k)); }
   const vecs = [...need].filter(k => k[0] === 'v').map(k => +k.slice(1)), dems = [...need].filter(k => k[0] === 'd').map(k => +k.slice(1));
   if (order) vecs.reverse();
   for (const k of dems) { const z = Math.floor(k / 268435456), x = Math.floor(k / 16384) % 16384, y = k % 16384; C.addDem(z, x, y, demTile(z, x, y)); }
@@ -164,6 +180,60 @@ check(nf.bld && [...Array(nf.bld.length / 9).keys()].some(i => nf.bld[i * 9 + 7]
   const nsd = C.buildNode(0, Math.floor((SAND.cx + 200) / 256), Math.floor((SAND.cy + 200) / 256)), cs = nsd.col;
   let sandy = 0; for (let v = 0; v < cs.length / 4; v++) if (cs[v * 4] > 190 && cs[v * 4 + 1] > 170 && cs[v * 4 + 2] < 170) sandy++;
   check(sandy > 200, 'terrain colour turns sandy inside the polygon');
+}
+/* live water: lake polygon (flat DEM), a clip edge that is not a shore, a stream */
+{
+  const node0 = (x, y) => C.buildNode(0, Math.floor(x / 256), Math.floor(y / 256));
+  const wa = (x, y) => { const w = C.waterAt(x, y); return { lvl: w.lvl, cls: w.cls, live: w.live }; };
+  const c = wa(LAKE.x, LAKE.y), e = wa(LAKE.x - 196, LAKE.y), out = wa(LAKE.x - 230, LAKE.y);
+  log('  lake level: centre', c.lvl.toFixed(3), 'near the west shore (DEM there', (LAKE.h + 0.6).toFixed(1) + ')', e.lvl.toFixed(3), 'outside', out.lvl);
+  check(c.cls === C.WAT.LAKE && Math.abs(c.lvl - LAKE.h) < 0.02, 'waterAt: lake class and level from the flat DEM');
+  check(e.cls === C.WAT.LAKE && Math.abs(e.lvl - LAKE.h) < 0.1, 'waterAt: level stays flat where the shoreline overlaps the DEM bank');
+  check(out.lvl < -1e8 && out.cls === 0, 'waterAt: dry outside the polygon');
+  // water mesh, carve, depth: vertex nearest a point in a level-0 node
+  const vAt = (nd, x, y) => { const W = nd.water; let best = -1, bd = 1e9; for (let v = 0; v < W.pos.length / 3; v++) { const d = Math.hypot(nd.x0 + W.pos[v * 3] - x, nd.y0 - W.pos[v * 3 + 2] - y); if (d < bd) { bd = d; best = v; } } return best; };
+  const nW = node0(LAKE.x - 190, LAKE.y), nE = node0(LAKE.x + 190, LAKE.y), nC = node0(LAKE.x, LAKE.y);
+  check(!!(nW.water && nE.water && nC.water), 'lake nodes have water meshes');
+  const dW = nW.water.aux[vAt(nW, LAKE.x - 194, LAKE.y) * 4 + 1] / 20, dE = nE.water.aux[vAt(nE, LAKE.x + 194, LAKE.y) * 4 + 1] / 20;
+  log('  depth 6 m inside the west shore', dW.toFixed(2), '| 6 m inside the east (tile clip) edge', dE.toFixed(2));
+  check(dW < 1.5 && dE > 3.5, 'tile clip edges are not shores: deep water there, shallow at the real shore');
+  const deepIn = (x, y) => Math.max(Math.abs(x - LAKE.x), Math.abs(y - LAKE.y)) < LAKE.half - 15;
+  let wet = 0, flat = 0, cells = 0, under = 0;
+  for (let v = 0; v < nC.water.pos.length / 3; v++) if (deepIn(nC.x0 + nC.water.pos[v * 3], nC.y0 - nC.water.pos[v * 3 + 2])) { wet++; if (Math.abs(nC.water.pos[v * 3 + 1] - LAKE.h) < 0.15) flat++; }   // bicubic overshoot at DEM kinks: ~0.1 m
+  for (let v = 0; v < nC.heights.length; v++) if (deepIn(nC.x0 + (v % (C.RESN + 1)) * 256 / C.RESN, nC.y0 + Math.floor(v / (C.RESN + 1)) * 256 / C.RESN)) { cells++; if (nC.heights[v] < LAKE.h - 0.4) under++; }
+  log('  lake node: water verts', wet, 'flat', flat, '| terrain verts', cells, 'under water', under);
+  check(wet > 500 && flat === wet && under === cells, 'lake node: flat water at the level, terrain carved under it');
+  // physics samples what is rendered: heightAt equals the level-0 grid at its vertices (wet, shore and dry)
+  let worst = 0;
+  for (const nd of [nW, nE]) for (let j = 0; j <= C.RESN; j += 3) for (let i = 0; i <= C.RESN; i += 3) {
+    const x = nd.x0 + i * 256 / C.RESN, y = nd.y0 + j * 256 / C.RESN;
+    worst = Math.max(worst, Math.abs(C.heightAt(x, y) - nd.heights[j * (C.RESN + 1) + i]));
+  }
+  log('  heightAt vs level-0 grid, max difference', worst.toFixed(4), 'm');
+  check(worst < 0.01, 'heightAt matches the carved level-0 grid');
+  // no plants in the water or at its edge (cell size band)
+  let wetPlants = 0, plants = 0;
+  for (const nd of [nW, nE, nC]) for (const g of nd.veg || []) for (let q = 0; q < g.n; q++) {
+    const x = nd.x0 + g.m[q * 16 + 12], y = nd.y0 - g.m[q * 16 + 14]; plants++;
+    if (Math.max(Math.abs(x - LAKE.x), Math.abs(y - LAKE.y)) < LAKE.half - 1) wetPlants++;
+  }
+  log('  plants around the lake', plants, 'in the water', wetPlants);
+  check(plants > 50 && wetPlants === 0, 'no plants in the lake');
+  check(C.surfaceAt(LAKE.x + 50, LAKE.y, LAKE.h - 3) === 5, 'surfaceAt: lake bed is mud');
+  // stream: ribbon, carved channel, waterAt
+  const sx = LAKE.x + 40, sy = LAKE.y + 500, ns = node0(sx, sy), sw = wa(sx, sy);
+  let rib = 0; if (ns.water) for (let v = 0; v < ns.water.aux.length / 4; v++) if (ns.water.aux[v * 4] === 2) rib++;
+  const vi = Math.round((sy - ns.y0) / (256 / C.RESN)) * (C.RESN + 1) + Math.round((sx - ns.x0) / (256 / C.RESN));
+  log('  stream: ribbon verts', rib, 'level', sw.lvl.toFixed(2), 'channel ground', ns.heights[vi].toFixed(2));
+  check(rib > 20 && sw.cls === C.WAT.WAY, 'stream has a ribbon and waterAt finds it');
+  check(ns.heights[vi] < sw.lvl - 0.2, 'stream channel carved under the water line');
+  // determinism with water: other install order, cold caches
+  const wkey = (o) => [o.pos, o.water && o.water.pos, o.water && o.water.aux].map(a => a ? Array.prototype.join.call(a, ',') : '-').join('|');
+  const k1 = [nW, ns].map(wkey).join('#');
+  install(true);
+  const k2 = [node0(LAKE.x - 190, LAKE.y), node0(sx, sy)].map(wkey).join('#');
+  install(false);
+  check(k1 === k2, 'water nodes identical across install order');
 }
 C.dropVec(kA); C.dropVec(kB); C.addVec(14, tx, ty, tileA);   // tile B unknown again, tile A's lines start cold
 const L = [...C.LIVE.lines.values()].find(l => l.br), dl = C.dense(L);

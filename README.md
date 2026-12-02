@@ -14,7 +14,7 @@ python3 tools/serve.py           # http://localhost:8765, caching off so a reloa
 Any static server works. The page loads ~8 MB of baked data from `data/` (binary layers are packed as lossless PNGs, see tools/BAKE.md).
 
 With an internet connection the game also streams **live map data** around you (on by default, Settings → Map data):
-real elevation (AWS Terrain Tiles, ~15–30 m), real roads including dirt tracks, real bridges, real building footprints and fuel stations (OpenStreetMap via OpenFreeMap vector tiles). Tiles are cached in IndexedDB, so places you have visited load offline. If the services can't be reached the game falls back to the built-in map.
+real elevation (AWS Terrain Tiles, ~15–30 m), real roads including dirt tracks, real bridges, real building footprints, fuel stations, ground cover, lakes, rivers and coastlines (OpenStreetMap via OpenFreeMap vector tiles). Tiles are cached in IndexedDB, so places you have visited load offline. If the services can't be reached the game falls back to the built-in map.
 
 ## What is real and what is procedural
 
@@ -26,6 +26,8 @@ real elevation (AWS Terrain Tiles, ~15–30 m), real roads including dirt tracks
 | Roads | OpenStreetMap (OpenMapTiles schema, OpenFreeMap z14/z13 tiles) | exact | Interstates as two one-way carriageways, highways, streets, dirt tracks. Road height = DEM smoothed over ~40 m (without the procedural lumps); bridges run straight between their abutments; names and shields from route refs. |
 | Buildings | OSM footprints | exact | Each footprint becomes a husk on its minimum-area rectangle, mapped height where known. |
 | Fuel stations | OSM `amenity=fuel` | exact | Pump canopy beside the nearest road. |
+| Ground cover | OSM `landcover` (z14) + 17 baked salt flats and playas | exact | Sand, rock, wetland, wood, scrub, grass, farmland, ice, salt, clay: plants, ground colour, tyre grip. |
+| Water | OSM `water` polygons (sea, lakes, rivers, ponds) and `waterway` lines (rivers, canals, streams) | exact | Level from the DEM (lakes and big rivers are flat in it), sea at 0 m. Terrain carved under the water and lifted just above it at the shore (thin Keys islands stay dry). Retro tropical shader. Levels 0..3 of the quadtree; far away the baked lakes and sea. |
 
 ### Built-in (always available, everywhere else)
 
@@ -75,7 +77,7 @@ Key ideas:
 
 ## Controls
 
-W A S D / arrows drive · Space handbrake · H parking brake · Q power mode · X get out / in (on foot: first person, Shift run, Space jump, E search) · Z fly (noclip; mouse wheel sets speed up to 3 km/s, Space up, Ctrl down) · E search / collect water · F jerry can · B drink · V repair · R recover · C camera · I washer and wipers · L lights · N radio · M atlas · P hide HUD · G quick menu · Esc pause. Gamepad supported (B toggles power mode). In the atlas (M), click to set a waypoint (or type coordinates such as `36.998, -110.098`, `36°59'53"N 110°5'54"W`, or a town name), then drop the truck at the nearest road or exactly at the waypoint for off-road exploring. Zoom with the wheel, a trackpad pinch, the + / − buttons or keys; ◎ centres on you. Map styles: Atlas (our relief, OSM water and roads, works offline for places you have been), Roads (Esri street map: street, town and feature names), Topo (Esri topographic) and Satellite (Esri imagery, with an optional roads-and-places labels overlay). The atlas is Web Mercator; its own tiles are rendered in the fetcher worker from the Terrarium and OpenMapTiles tiles of the same z/x/y. Settings can turn off collisions with trees and rocks.
+W A S D / arrows drive · Space handbrake · H parking brake · Q power mode · X get out / in (on foot: first person, Shift run, Space jump, E search) · Z fly (noclip; mouse wheel sets speed up to 3 km/s, Space up, Ctrl down) · E search / collect water · F jerry can · B drink · V repair · R recover · C camera · I washer and wipers · L lights · N radio · M atlas · P hide HUD · G quick menu · Esc pause. Gamepad supported (B toggles power mode). In the atlas (M), click to set a waypoint (or type coordinates such as `36.998, -110.098`, `36°59'53"N 110°5'54"W`, or a town name), then drop the truck at the nearest road or exactly at the waypoint for off-road exploring. Zoom with the wheel, a trackpad pinch, the + / − buttons or keys; ◎ centres on you. Map styles: Atlas (our relief, OSM water and roads, works offline for places you have been), Roads (Esri street map: street, town and feature names), Topo (Esri topographic) and Satellite (Esri imagery, with an optional roads-and-places labels overlay). The atlas is Web Mercator; its own tiles are rendered in the fetcher worker from the Terrarium and OpenMapTiles tiles of the same z/x/y. Settings can turn off collisions with trees and rocks. Water slows the truck; in deep water it floats and paddles slowly (an arcade boat). E at a lake, river or stream collects and boils water (sea water is not drinkable).
 
 The quick menu (G) stays open while you drive. It sets the time of day and time speed, locks the weather (Auto hands it back to the biome), toggles God mode (no truck damage, no fuel use; remembered), spawns the truck in front of you or on the nearest road (any real road, tracks included; a road more than 1.5 km away loads the world there first), and has dev tools: refill supplies, fly, spawn or clear raiders, hide the HUD, copy lat/lon, and a readout of position, fps, render scale, nodes and pending map tiles.
 
@@ -83,7 +85,8 @@ The quick menu (G) stays open while you drive. It sets the time of day and time 
 
 - `node test_core.js` – builds nodes at known places and prints timings and counts, checks that the road surface under the wheels has no steps on grades, then runs offline checks of the live path with synthetic tiles (bridge across a tile cut, determinism, overpass physics). Without Node, on macOS: `jsc test_core.js -- <dir with dem.bin layers.bin lines.bin>` (`jsc` lives in `/System/Library/Frameworks/JavaScriptCore.framework/Versions/Current/Helpers/`).
 - `python3 tools/handling.py [lon,lat] [tests]` – handling manoeuvres (spins, flips, handbrake, top speed, climbs). `python3 tools/ride.py "lon,lat;…"` – ride comfort on real roads.
-- `python3 tools/cdp.py look <lon,lat> <out.png> [--sim s] [--cam c] [--hour h] [--clear 1] [--live 0|1]` – screenshot after a scripted drive. Python standard library only, drives Chrome over the DevTools protocol (no Node needed). `CHROME_ARGS` passes extra flags, e.g. a host-resolver rule to test offline fallback.
+- `python3 tools/cdp.py look <lon,lat> <out.png> [--sim s] [--cam c] [--hour h] [--clear 1] [--live 0|1] [--exact 1] [--view h,yaw,pitch] [--js code]` – screenshot after a scripted drive. Python standard library only, drives Chrome over the DevTools protocol (no Node needed). `--exact 1` drops the truck off-road at the exact point, `--view` flies a free camera h m above it (yaw in degrees from east, counter-clockwise; pitch negative = down), `--js` runs code (`D = window.__dl`) before the shot and prints its result. `CHROME_ARGS` passes extra flags, e.g. a host-resolver rule to test offline fallback. In a cloud sandbox: `CHROME=/opt/pw-browsers/chromium CHROME_ARGS="--no-sandbox --use-gl=swiftshader --enable-unsafe-swiftshader"`.
+- `node tools/live_probe.js <lon,lat> [levels]` – builds nodes from the REAL live tiles in Node (no browser): downloads what `C.liveNeeds` asks for (cached in the temp folder), decodes vector tiles with `js/fetcher.js` itself and prints water levels, depths, plants, roads and build times per level.
 
 `tools/` also has the original puppeteer-core scripts:
 
@@ -95,7 +98,8 @@ The quick menu (G) stays open while you drive. It sets the time of day and time 
 ## Known limits (prototype)
 
 - Built-in map: base relief is ~3.7 km and only major highways exist. Live mode fixes both where tiles load.
-- Live mode has no rivers or lakes from OSM yet (baked rivers are off with real relief, baked lakes are kept). Land cover is still climate + noise.
+- Live water: where the DEM is not flat on a lake (e.g. Lake Powell side canyons, where it shows an older, lower lake), the water follows the DEM and slopes a little. Streams are carved on the terrain grid (6.4 m near you), so they look ~6 m wide. Far away (quadtree level 4+) the baked lakes and sea are shown.
+- Live ground cover only near you (levels 0..2); far terrain colours come from the climate.
 - Tunnels are driven over the top of the mountain (no terrain holes yet).
 - Bridges longer than 1.2 km are elevated over water but otherwise follow the DEM away from their ends.
 - Where some tiles failed to download, the baked map shows through with visible seams.

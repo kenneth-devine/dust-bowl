@@ -24,9 +24,9 @@ Goal: true 1:1 detail where the player is, baked data everywhere else as fallbac
 
 **Done (Nov 2026):** Terrarium elevation pyramid (z13 near → z7 far), OSM roads (5 live classes incl. one-way carriageways and dirt tracks, names/shields, real bridges incl. overpasses), OSM building footprints as husks, OSM fuel stations, IndexedDB cache, offline fallback. Source: OpenFreeMap (Overpass was at capacity; one vector tile carries roads, buildings, POIs, water and land cover). z13 vector tiles are used for far roads; z13 buildings are merged into one feature, so footprints always come from z14.
 
-**In progress:** live ground cover and real water with a retro tropical water shader. Part A (OSM ground cover: sand, rock, wetland, wood, scrub, grass, farmland, ice) is done, plus 17 baked salt flats and playas (`tools/salt_flats.py`); Part B (water) is next. Approach for big natural features that OSM does not tag: research the main ones and bake them in, do not chase every detail. Full plan, code pointers and test spots: `docs/NEXT-ground-cover-water.md`. Start there.
+**Done (Dec 2026):** live ground cover (OSM landcover: sand, rock, wetland, wood, scrub, grass, farmland, ice) plus 17 baked salt flats and playas (`tools/salt_flats.py`), and real water: OSM water polygons and waterway lines, levels from the hydro-flattened DEM, terrain carve shared with physics, retro tropical water shader, wading/floating, water collection. Details, code pointers and known gaps: `docs/NEXT-ground-cover-water.md`.
 
-**Next:** OSM water (lakes/rivers polygons + waterway lines in the same tiles; carve and render, re-enable water collection), land cover from the `landcover`/`landuse` layers, tunnels (terrain holes or portals), rail lines (`class=rail`), provider split into `providers/` if it grows.
+**Next:** land cover for far levels (z13 `landcover`, or ESA WorldCover), tunnels (terrain holes or portals), rail lines (`class=rail`), provider split into `providers/` if it grows. Approach for big natural features that OSM does not tag: research the main ones and bake them in, do not chase every detail.
 
 Original notes:
 

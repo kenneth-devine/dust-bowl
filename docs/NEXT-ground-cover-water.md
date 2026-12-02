@@ -1,7 +1,8 @@
 # Next: live ground cover and real water
 
-Status (Dec 2026): **Part A is done** (OSM ground cover, see "Part A result" below). Part B is not started.
-Show the Part A screenshots to the owner before starting Part B.
+Status (Dec 2026): **Part A is done** (OSM ground cover, see "Part A result"). **Part B is done** (real water and the
+retro tropical shader, see "Part B result"). The shader waits for the owner's review before more polish
+(screenshots: `shots/water_*.png`).
 
 ## Why
 
@@ -64,6 +65,66 @@ Carson Sink, Alvord, Badwater, Racetrack, Soda Lake, Bristol, Cadiz, Rogers, Owe
 - Physics: `SURF[6]` salt and `SURF[7]` playa (hard, fast, slide a little), salt/tan dust.
 - Outlines follow the elevation data the game renders, so they include the flat mudflats around a crust,
   and DEM fill artefacts (Pilot Valley and Alvord have straight edges in the source data).
+
+## Part B result (done)
+
+What was built, and where it differs from the plan below:
+
+- **Fetcher** (`vecTile()` in `js/fetcher.js`): `out.wat` = water polygons (`waterClass()`: 1 sea, 2 lake, 3 river,
+  4 pond; swimming pools and dry (intermittent) lakes and ponds are left out) with a per-point flag `sh`: 1 if the
+  edge to the next point is a real shore. MVT clips polygons 64 units outside the tile; edges on that clip line get 0.
+  `out.ways` = waterway lines (river, canal, stream; not intermittent, not in culverts), clipped to the tile like roads.
+- **Water level, no cache** (`waterLevel()` in `js/core.js`): the plan said "minimum DEM along the ring, cached per
+  polygon id". That does not work: big lakes are cut per tile, and in the middle of Lake Tahoe a z14 tile's polygon is
+  only the tile square (no shore points). But the Terrarium DEM is hydro-flattened in the US: Tahoe reads 1897.55 m
+  everywhere, Great Salt Lake 1281.1, Lake Michigan 176.4, the Mississippi at St. Louis 116.5. So the level is
+  pointwise: the lowest DEM on rings of 12, 30 and 60 m around the point, where a sample lower than the centre only
+  counts if it is in the water too (land below a dam or behind a levee cannot pull the lake down). Same value in every
+  core, no seams at tile or node edges, nothing to cache. The sea is 0 m. Waterway lines: lowest DEM within 7 m.
+- **Wet test** (`wetAt()`): a point is water if a polygon of the vector tile that HOLDS the point contains it. Tile
+  buffers overlap; ownership keeps the node grid and physics (`C.waterAt()`) identical.
+- **Depth and carve** (`waterGrid()`, `waterCarve()`): distance to the nearest real shore edge (bucketed per tile at
+  install, `watIndex()`), capped at `WSMAX` = 24 m (below the z14 buffer, so the neighbour tile's edges are always
+  known). Terrain inside water: `min(h, level - (0.5 .. 4 m by shore distance))`. Land within 24 m of a shore is
+  lifted to 0.2..0.8 m above the water (fading out), so thin Keys islands and spits stay dry. Waterway lines carve a
+  channel with banks one grid cell wide. Applied in `buildNode0()` before roads (roads cross on causeways and
+  culverts), so the level-0 height grid that physics samples has it; `C.heightAt()` runs the same code on a 1 x 1 grid.
+- **Zoom per node**: levels 0..2 read z14 (they load it for buildings anyway), level 3 reads z13, levels 4+ keep the
+  baked lakes and sea quads. If a vector tile failed, the node falls back to baked water. `C.liveNeeds()` margins grew
+  for the 60 m ring (DEM) and the shore distance (vector tiles).
+- **Mesh**: the node's grid cells that touch water. Wet vertices sit at their level; dry ones take the mean level of
+  their wet neighbours, sunk 0.3 m under the bank where the bank is lower, so the terrain draws the shoreline.
+  Waterway lines become 3-vertex-wide ribbons (each node draws the runs that start inside it). Vertex data `waux`:
+  kind (0 sea, 1 lake/pond, 2 river), depth (1/20 m), river flow, tropical strength (from latitude: full south of
+  ~28.5 deg, 0.55 in dry climates, 0.25 elsewhere).
+- **Lake bed colour**: pale sand in the shallows, darker silt deeper (shows through the transparent shallows).
+- **Plants and husks**: none where a corner of the cell is wet and the point is inside a polygon or below the water
+  line + 0.6 m, or within ~2.5 m of a waterway (`wetNear()`).
+- **Shader** (`GL_WATER` / `waterMat` in `js/main.js`): depth colour in hard bands (turquoise -> blue -> ultramarine;
+  open water is the 4 m carve plateau, so it reads deep, and the shore strip reads turquoise), band edges wobble with a
+  big slow noise; wave shading in 3 steps from a travelling wave; scrolling highlight stripes on its crests; a caustic
+  net in the shallows; sky tint at grazing angles; a breathing foam line where depth -> 0 and a thin wave line rolling
+  in (not on rivers); thresholded sun glints. Two noise lookups, no extra passes, three's own light and shadows,
+  fog from `patch()`. Every pattern repeats every 8192 m (the `uOrg` wrap), so there is no seam on re-centre.
+- **Physics** (`Vehicle.step()`): drag on the wet part of the truck, lift on the body (floats with water at mid-door),
+  a slow paddle with throttle and steering, and a righting turn so it does not capsize. `C.surfaceAt()` returns mud on a
+  lake or river bed. `truck.waterY` comes from `C.waterAt()` every frame.
+- **Water collection** (`findInteraction()`): live water (lake, pond, river, stream) at your feet or within ~6 m;
+  the sea is "not drinkable". Baked lakes and rivers still count where there is no live data.
+- **Tests** (`test_core.js`): a synthetic lake whose flat DEM stops 10 m inside the polygon and whose east edge is a
+  tile clip edge, plus a stream: level from the DEM, flat to the shore, clip edge not a shore, carve under the water,
+  `heightAt` = level-0 grid, no plants in the lake, mud bed, stream ribbon and channel, identical nodes across install
+  order. `node tools/live_probe.js <lon,lat>` checks real places without a browser.
+- **Cost**: +10..30 ms per node where water is (DEM samples for the level); none elsewhere.
+
+Known gaps:
+
+- Lake Powell side canyons: the DEM is not flat there (an older, lower lake), so the water slopes a little.
+- Streams are carved on the terrain grid (6.4 m at level 0), so they look ~6 m wide.
+- Baked lakes (level 4+) have no depth data: no shore foam far away; their level can differ a little from the DEM.
+- The Köppen raster has no value over lakes, so islands in them (Antelope Island in the Great Salt Lake) default to
+  "Humid forest" with autumn trees. Fix idea: use the nearest land climate cell for water cells (bake step).
+- Ocean polygons over real bathymetry (SF Bay) carve deeper, which is right, but there is no wave/swell change offshore.
 
 ## Part A: ground cover, original plan (est. 1 to 1.5 h)
 

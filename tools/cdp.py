@@ -10,7 +10,10 @@ Then, for example:
     python3 tools/cdp.py eval "1+1"
 
 `look` starts the game at lon,lat, waits until the world is built, optionally
-drives along the road for --sim seconds, and saves a screenshot. It prints page
+drives along the road for --sim seconds, and saves a screenshot. --exact 1 drops the truck
+off-road at the exact point; --js '<code>' runs code (D = window.__dl) just before the shot,
+e.g. --js 'D.setView(2.0, 0.25, 30)'. --view h,yaw,pitch puts a free (fly mode) camera h m above
+the point, looking yaw degrees from east (counter-clockwise) and pitch degrees (negative = down). It prints page
 errors and a short status line (weather, biome, state, triangles, live tiles).
 Set CHROME=/path/to/chrome if Chrome is not in the default macOS/Linux location, and
 CHROME_ARGS for extra flags (e.g. --host-resolver-rules=... to simulate being offline).
@@ -157,14 +160,14 @@ DRIVE = """(s) => window.__dl.sim(s, (t, tr) => {
   return { thr: tr.speed < 22 ? 0.8 : 0.2, steer: Math.max(-1, Math.min(1, steer)) }; })"""
 
 
-def look(where, out, hour=15, cam=0, sim=0, live=1, settle=6, clear=0):
+def look(where, out, hour=15, cam=0, sim=0, live=1, settle=6, clear=0, exact=0, js='', view=''):
     b = Browser()
     try:
         b.call('Page.addScriptToEvaluateOnNewDocument', source=f"localStorage.setItem('dustline_settings', JSON.stringify(Object.assign(JSON.parse(localStorage.getItem('dustline_settings')||'{{}}'), {{live:{live}}})));")
         b.goto(URL)
         b.wait("document.querySelectorAll('.start').length > 0 && window.__dl", 180)
         lon, lat = map(float, where.split(','))
-        b.eval(f"(() => {{ const D = window.__dl; const [x, y] = D.C.fwd({lon}, {lat}); D.startAt(x, y); }})()")
+        b.eval(f"(() => {{ const D = window.__dl; const [x, y] = D.C.fwd({lon}, {lat}); D.startAt(x, y{', false, undefined, undefined, false, true' if exact else ''}); }})()")
         t0 = time.time()
         b.wait("window.__dl.G.state === 'drive'", 400)
         load_s = time.time() - t0
@@ -172,6 +175,12 @@ def look(where, out, hour=15, cam=0, sim=0, live=1, settle=6, clear=0):
         if sim > 0:
             b.eval(f"({DRIVE})({sim})", 600)
         b.eval('window.__dl.snap()')
+        if view:   # free camera (fly mode) h metres above the drop point, looking yaw (deg from east, CCW) and pitch (deg)
+            h, yaw, pitch = map(float, view.split(','))
+            b.eval(f"""(() => {{ const D = window.__dl; if (!D.FOOT.on) D.toggleFly(); else if (!D.FOOT.fly) D.toggleFly();
+              const [x, y] = D.C.fwd({lon}, {lat}); D.FOOT.pos.set(x - D.wxOf(0), D.C.heightAt(x, y) + {h}, D.wyOf(0) - y);
+              D.FOOT.yaw = {yaw} * Math.PI / 180; D.FOOT.pitch = {pitch} * Math.PI / 180; D.FOOT.v.set(0, 0, 0); D.snap(); }})()""")
+        if js: print('js:', json.dumps(b.eval(f"(() => {{ const D = window.__dl; {js} }})()")))
         time.sleep(settle)
         b.shot(out)
         st = b.eval("""(() => { const D = window.__dl, L = D.C.LIVE, r = D.region(); const w = D.wxOf(D.truck.pos.x), v = D.wyOf(D.truck.pos.z); const rd = D.C.roadAt(w, v, 30);
@@ -195,7 +204,8 @@ if __name__ == '__main__':
             for l in b.logs[:30]: print(l)
             b.close()
     else:
-        opts = {'--hour': 15, '--cam': 0, '--sim': 0, '--live': 1, '--settle': 6, '--clear': 0}
+        opts = {'--hour': 15, '--cam': 0, '--sim': 0, '--live': 1, '--settle': 6, '--clear': 0, '--exact': 0, '--js': '', '--view': ''}
         rest = a[3:]
-        for i in range(0, len(rest), 2): opts[rest[i]] = float(rest[i + 1])
-        look(a[1], a[2], hour=opts['--hour'], cam=int(opts['--cam']), sim=opts['--sim'], live=int(opts['--live']), settle=opts['--settle'], clear=int(opts['--clear']))
+        for i in range(0, len(rest), 2): opts[rest[i]] = rest[i + 1] if rest[i] in ('--js', '--view') else float(rest[i + 1])
+        look(a[1], a[2], hour=opts['--hour'], cam=int(opts['--cam']), sim=opts['--sim'], live=int(opts['--live']), settle=opts['--settle'], clear=int(opts['--clear']),
+             exact=int(opts['--exact'] or opts['--view'] != ''), js=opts['--js'], view=opts['--view'])

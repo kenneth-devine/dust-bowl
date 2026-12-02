@@ -548,18 +548,66 @@ const roadMat = patch(new THREE.MeshStandardMaterial({ roughness: 0.86, metalnes
     diffuseColor.rgb = col;
   }`)
 });
-const waterMat = patch(new THREE.MeshStandardMaterial({ color: 0x0a171a, roughness: 0.05, metalness: 0.0, transparent: true, opacity: 0.9, envMapIntensity: 1.2 }), {
-  key: 'water',
-  frag: (s) => s.replace('#include <normal_fragment_maps>', `#include <normal_fragment_maps>
+/* water: retro tropical look (think 90s racing-game beaches), kept cheap. Per vertex (waux): kind (sea, lake,
+   river), depth below the water line (1/20 m units), river flow, tropical strength (full in the Keys and the Gulf,
+   muted in the north). Depth colour in hard bands (turquoise shallows -> blue -> ultramarine), wave shading in
+   3 steps, scrolling highlight stripes, a pulsing foam line at the shore, sun glints. Two noise lookups, no
+   reflection or refraction pass; fog is applied by patch(). All patterns repeat every 8192 m (uOrg wrap). */
+const GL_WATER = `
   {
-    vec2 q = vW.xz + uOrg; float t = uTime * 0.7;
-    float e = 0.6;
-    float a0 = vn(q * 0.5 + vec2(t, t * 0.6), 4096.0) + 0.5 * vn(q * 1.1 - vec2(t * 1.2, 0.0), 9011.2);
-    float ax = vn((q + vec2(e, 0.0)) * 0.5 + vec2(t, t * 0.6), 4096.0) + 0.5 * vn((q + vec2(e, 0.0)) * 1.1 - vec2(t * 1.2, 0.0), 9011.2);
-    float az = vn((q + vec2(0.0, e)) * 0.5 + vec2(t, t * 0.6), 4096.0) + 0.5 * vn((q + vec2(0.0, e)) * 1.1 - vec2(t * 1.2, 0.0), 9011.2);
-    vec3 pert = (viewMatrix * vec4(a0 - ax, 0.0, a0 - az, 0.0)).xyz;
-    normal = normalize(normal + pert * 0.5);
-  }`)
+    float d = vWa.y * 12.75, trop = vWa.w, kind = floor(vWa.x * 255.0 + 0.5);
+    vec2 q = vW.xz + uOrg; float t = uTime;
+    float sp = kind > 1.5 ? 1.6 : kind > 0.5 ? 0.6 : 1.0;           // rivers run, lakes are calm
+    float n1 = vn(q * 0.0625 + vec2(t * 0.03, t * 0.017) * sp, 512.0);          // big slow warp (16 m)
+    float n2 = vn(q * 0.5 + vec2(-t * 0.21, t * 0.15) * sp, 4096.0);            // ripples (2 m)
+    // depth colour, banded: the bands wobble a little so they read as shapes, not contour lines
+    vec3 sh = mix(vec3(0.16, 0.42, 0.38), vec3(0.12, 0.95, 0.80), trop);
+    vec3 md = mix(vec3(0.05, 0.25, 0.32), vec3(0.00, 0.58, 0.86), trop);
+    vec3 dp = mix(vec3(0.02, 0.09, 0.16), vec3(0.03, 0.18, 0.58), trop);
+    float db = d + (n1 - 0.5) * 0.9;
+    float k1 = floor(clamp(smoothstep(0.35, 2.2, db) * 3.0, 0.0, 3.0)) / 3.0;
+    float k2 = floor(clamp(smoothstep(2.4, 3.9, db) * 2.0, 0.0, 2.0)) / 2.0;   // open water (carve plateau 4 m) is deep
+    vec3 base = mix(mix(sh, md, k1), dp, k2);
+    // wave normal from a travelling wave (period divides 8192 m) warped by n1
+    float ph = TAU * (q.x * 448.0 + q.y * 192.0) / 8192.0 - t * 1.3 * sp + n1 * 7.0;
+    float sw = sin(ph), cw = cos(ph);
+    vec3 nW = normalize(vec3(-cw * 0.10 + (n2 - 0.5) * 0.12, 1.0, -cw * 0.045 + (n2 - 0.5) * 0.12));
+    vec3 Vd = normalize(cameraPosition - vW);
+    // light: three's own light (with shadows), wave shading quantised to 3 steps
+    float rel = dot(nW, uSunDir) / max(uSunDir.y, 0.05);
+    float lq = 0.8 + 0.2 * floor(clamp(rel, 0.0, 1.6) * 1.9);
+    vec3 dir = reflectedLight.directDiffuse * lq, amb = reflectedLight.indirectDiffuse;
+    float lum = dot(dir + amb, vec3(0.333));
+    vec3 col = base * (dir + amb) * 1.15;
+    // highlight stripes: crests of the travelling wave, broken up by the ripples
+    float stripe = smoothstep(0.82, 0.96, sw) * smoothstep(0.35, 0.65, n2) * (1.0 - k2 * 0.6);
+    col += vec3(0.75, 0.95, 1.0) * stripe * lum * mix(0.35, 0.7, trop);
+    // caustic net in the shallows
+    float cn = 1.0 - abs(n2 * 2.0 - 1.0);
+    col += vec3(0.6, 1.0, 0.9) * smoothstep(0.86, 0.97, cn) * (1.0 - smoothstep(0.6, 2.6, d)) * lum * 0.5 * trop;
+    // sky tint at grazing angles (no reflection pass)
+    float fr = pow(1.0 - clamp(dot(nW, Vd), 0.0, 1.0), 4.0);
+    col = mix(col, uHorizon * (0.55 + 0.45 * uSunCol), fr * 0.45);
+    // foam: a line at the shore that breathes, and a thin wave line rolling in
+    float pulse = 0.5 + 0.5 * sin(t * 1.4 + n1 * 9.0);
+    float foam = 1.0 - smoothstep(0.08, 0.3 + 0.18 * pulse, d);
+    float roll = fract(t * 0.22 + n1 * 0.6);
+    foam = max(foam, (1.0 - smoothstep(0.0, 0.07, abs(d - (0.75 - roll * 0.6)))) * (1.0 - roll) * 0.8 * (1.0 - step(1.5, kind)));
+    foam *= step(0.004, vWa.y + 0.004 * step(d, 0.0)) * smoothstep(0.3, 0.55, n2 + 0.25);
+    col = mix(col, vec3(0.95, 0.98, 1.0) * max(lum, 0.04) * 1.25, foam);
+    // sun glints: thresholded ripples where the sun reflects
+    float g = pow(max(dot(reflect(-Vd, nW), uSunDir), 0.0), 28.0) * smoothstep(0.0, 0.12, uSunDir.y);
+    col += uSunCol * step(0.95, vn(q * 2.0 + vec2(t * 0.9, -t * 0.6), 16384.0)) * g * 3.0;
+    outgoingLight = col;
+    diffuseColor.a = max(mix(0.5, 0.93, smoothstep(0.15, 3.0, d)), foam);
+  }
+`;
+const waterMat = patch(new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 1, metalness: 0, transparent: true, envMapIntensity: 1 }), {
+  key: 'water',
+  vhead: 'attribute vec4 waux; varying vec4 vWa;',
+  vbody: 'vWa = waux;',
+  fhead: 'varying vec4 vWa;\n#define TAU 6.283185307\n',
+  frag: (s) => s.replace('#include <opaque_fragment>', GL_WATER + '#include <opaque_fragment>')
 });
 const bridgeMat = patch(new THREE.MeshStandardMaterial({ color: 0x6f6a62, roughness: 0.9, side: THREE.DoubleSide }), { key: 'bridge' });
 const vegMat = patch(new THREE.MeshLambertMaterial({ side: THREE.DoubleSide }), {
@@ -1049,6 +1097,7 @@ function buildNodeObjects(n, m) {
     const wg = new THREE.BufferGeometry();
     wg.setAttribute('position', new THREE.BufferAttribute(m.water.pos, 3));
     wg.setAttribute('normal', new THREE.BufferAttribute(new Float32Array(m.water.pos.length).map((_, i) => i % 3 === 1 ? 1 : 0), 3));
+    wg.setAttribute('waux', new THREE.BufferAttribute(m.water.aux, 4, true));
     wg.setIndex(new THREE.BufferAttribute(m.water.idx, 1)); wg.computeBoundingSphere();
     const wm = new THREE.Mesh(wg, waterMat); wm.renderOrder = 2; wm.receiveShadow = true; g.add(wm);
   }
@@ -1242,7 +1291,7 @@ class Vehicle {
     this.ctl = { thr: 0, brk: 0, steer: 0, hb: 0 };
     this.steerA = 0; this.gear = 1; this.rpm = 900; this.shiftT = 0; this.power = o.power || 1; this.maxSteer = 0.62;
     this.driveF = 0; this.speed = 0; this.surf = 0; this.onRoad = false; this.airT = 0; this.mesh = o.mesh; this.impact = 0;
-    this.lastHit = 0; this.engineOn = true; this.sideSlip = 0;
+    this.lastHit = 0; this.engineOn = true; this.sideSlip = 0; this.waterY = -1e9;
     this.boost = false;   // power mode (player truck)
     this.stab = o.stab !== false;  // arcade stability: slide limiter, steering help, anti-roll
   }
@@ -1414,6 +1463,23 @@ class Vehicle {
         F.x += fxw; F.y += fyw; F.z += fzw;
         Tq.x += ry * fzw - rz * fyw; Tq.y += rz * fxw - rx * fzw; Tq.z += rx * fyw - ry * fxw;
         if (vn < -5) this.impact = Math.max(this.impact, -vn);
+      }
+    }
+    // wading and floating (lakes, rivers, the sea): drag on the wet part, lift on the body, a slow paddle
+    if (this.waterY > -1e8) {
+      const wet = clamp((this.waterY - (this.pos.y - 0.9)) / 2.1, 0, 1), body = clamp((this.waterY - (this.pos.y - 0.35)) / 1.55, 0, 1);
+      if (wet > 0) {
+        F.addScaledVector(this.v, -this.mass * 1.4 * wet);
+        F.y += this.mass * 9.81 * 2.6 * body;          // floats with the water about halfway up the doors
+        if (body > 0.2) {
+          F.addScaledVector(fwd, (this.ctl.thr - this.ctl.brk * 0.6) * this.mass * 2.2 * body);
+          const vfw = this.v.dot(fwd), r = this.w.dot(up), rDes = -this.ctl.steer * 0.45 * (vfw < -0.5 ? -1 : 1);
+          this.w.addScaledVector(up, (rDes - r) * (1 - Math.exp(-dt * 2)) * body);
+          this.w.multiplyScalar(1 - dt * 1.5 * body);
+          // float upright: turn up toward the sky, damp rolling and pitching (an arcade boat, not a capsize)
+          _v3.set(-up.z, 0, up.x); this.w.addScaledVector(_v3, dt * 9 * body);
+          const wu = this.w.dot(up); _v4.copy(this.w).addScaledVector(up, -wu); this.w.addScaledVector(_v4, -Math.min(1, dt * 4 * body));
+        }
       }
     }
     // integrate
@@ -2202,6 +2268,7 @@ function addFuel(l, got) {
   if (l - a >= 10) { G.inv.cans++; got.push('a jerry can (' + Math.round(l - a) + ' L)'); }
 }
 function hashStr(s) { let h = 0; for (let i = 0; i < s.length; i++) h = (h * 31 + s.charCodeAt(i)) | 0; return h; }
+let waterProbe = null;
 function findInteraction() {
   const P = focus(), wx = wxOf(P.x), wy = wyOf(P.z);
   if (FOOT.on ? FOOT.fly : truck.speed > 1.5) return null;
@@ -2212,10 +2279,22 @@ function findInteraction() {
   }
   for (const v of vehicles) if (v.ai && v.dead) { const d = Math.hypot(wxOf(v.pos.x) - wx, wyOf(v.pos.z) - wy); if (d < 7) { best = { id: v.lootId, kind: 'raider' }; } }
   if (best) return { kind: 'loot', spot: best, label: looted.has(best.id) ? null : ({ wreck: 'Search the wreck', house: 'Search the husk', pump: 'Work the hand pump', raider: 'Strip the raider buggy' })[best.kind] };
-  // water: lakes and rivers (not the sea)
+  // water: lakes, ponds, rivers and streams (not the sea), at your feet or within ~6 m, and not far below you.
+  // Runs every frame while standing still: the probe is kept until you move 1 m.
+  if (!waterProbe || Math.hypot(wx - waterProbe.x, wy - waterProbe.y) > 1 || Math.abs(P.y - waterProbe.h) > 0.5) {
+    let seen = null;
+    for (const [ox, oy] of [[0, 0], [5, 0], [-5, 0], [0, 5], [0, -5], [4, 4], [-4, 4], [4, -4], [-4, -4]]) {
+      const w = C.waterAt(wx + ox, wy + oy);
+      if (w.lvl > -1e8 && P.y - w.lvl < 4) { seen = { cls: w.cls, live: w.live }; if (w.cls !== C.WAT.OCEAN) break; }
+    }
+    waterProbe = { x: wx, y: wy, h: P.y, seen };
+  }
+  const seen = waterProbe.seen;
+  if (seen && seen.cls === C.WAT.OCEAN) return { kind: 'sea', label: null, note: 'Sea water. Not drinkable.' };
+  if (seen) return { kind: 'water', label: 'Collect and boil water' };
+  if (seen === null && C.LIVE.on && C.waterAt(wx, wy).live) return null;   // live water data here: baked rivers do not count
   const reg = C.regionAt(wx, wy);
   if (reg.ocean > 0.4 && Math.abs(P.y) < 8) return { kind: 'sea', label: null, note: 'Sea water. Not drinkable.' };
-  if (reg.lake > 0.25) return { kind: 'water', label: 'Collect and boil water' };
   const rv = C.gather(wx - 1, wy - 1, wx + 1, wy + 1, 70, 1, 1);
   if (rv.n && C.nearestSeg(rv, wx, wy, 60) >= 0 && P.y - C.NR.h < 6) return { kind: 'water', label: 'Collect and boil water' };
   return null;
@@ -3103,6 +3182,7 @@ function frame(now) {
       refreshCarRoads(wx, wy);
     }
     truck.surfCache = C.surfaceAt(wx, wy, truck.pos.y);
+    truck.waterY = C.waterAt(wx, wy).lvl;
     if (truck.surfCache !== 3 && region.rough > 0.5 && (truck.up && truck.up.y < 0.9)) truck.surfCache = 1;
     acc += dt; let steps = 0;
     while (acc >= FIXED && steps < 8) {
@@ -3227,7 +3307,7 @@ function frame(now) {
     }
     $('loading').classList.add('hide');
     buildTitle(store.get('save', null));
-    window.__dl = { openMap, mapView, drawMap, MT, mapCenter, setMapStyle, parseCoords, raid: () => spawnRaider(), frameSim: (secs) => { for (let i = 0; i < secs * 30; i++) { updateRaiders(1 / 30); for (let k = 0; k < 4; k++) { for (const v of vehicles) v.step(FIXED); for (const v of vehicles) if (v.ai) { collideObstacles(v); collideCars(truck, v); } } } return vehicles.map(v => v.ai ? [+v.pos.distanceTo(truck.pos).toFixed(1), +v.speed.toFixed(1), v.hp, !!v.dead] : 'truck'); }, snap: () => { camInit = false; for (let i = 0; i < 90; i++) updateCamera(1 / 30, truck); lodDirty = true; lodUpdate(); }, sim: (secs, ctl) => { const out = []; const n = Math.round(secs / FIXED); for (let i = 0; i < n; i++) { const wx = wxOf(truck.pos.x), wy = wyOf(truck.pos.z); refreshCarRoads(wx, wy); if (i % 60 === 0) { truck.surfCache = C.surfaceAt(wx, wy, truck.pos.y); lodUpdate(); } truck.ctl = Object.assign({ thr: 0, brk: 0, steer: 0, hb: 0 }, typeof ctl === 'function' ? ctl(i * FIXED, truck) : ctl); truck.step(FIXED); collideObstacles(truck); if (Math.abs(truck.pos.x) > 2500 || Math.abs(truck.pos.z) > 2500) rebase(Math.round(wxOf(truck.pos.x) / 1000) * 1000, Math.round(wyOf(truck.pos.z) / 1000) * 1000); if (i % 120 === 0) out.push([+(i * FIXED).toFixed(1), +truck.speed.toFixed(1), truck.gear, Math.round(truck.rpm), +truck.up.y.toFixed(2), GQ.road ? 1 : 0, +(truck.pos.y - ground(truck.pos.x, truck.pos.z).h).toFixed(2)]); } return out; }, G, truck, C, NODES, scene, renderer, camera, startAt, STARTS, U, vehicles, setCam: (m) => { camMode = m; }, setView: (yaw, pitch, dist) => { camYaw = yaw; camPitch = pitch; if (dist) camDist = dist; lookIdle = -1e9; }, truckModel, cabView, PAINTS, ground, wxOf, wyOf, region: () => region, sunVector, FOOT, updateFoot, toggleFoot, toggleFly, keys, pressed, findInteraction, OBST, WEATHERS, skyNow: () => { updateAtmosphere(0); updateSkyCube(true); updateEnv(true); }, postMat, frameRender: () => { updateSkyCube(false); renderFrame(); } };
+    window.__dl = { openMap, mapView, drawMap, MT, mapCenter, setMapStyle, parseCoords, raid: () => spawnRaider(), frameSim: (secs) => { for (let i = 0; i < secs * 30; i++) { updateRaiders(1 / 30); for (let k = 0; k < 4; k++) { for (const v of vehicles) v.step(FIXED); for (const v of vehicles) if (v.ai) { collideObstacles(v); collideCars(truck, v); } } } return vehicles.map(v => v.ai ? [+v.pos.distanceTo(truck.pos).toFixed(1), +v.speed.toFixed(1), v.hp, !!v.dead] : 'truck'); }, snap: () => { camInit = false; for (let i = 0; i < 90; i++) updateCamera(1 / 30, truck); lodDirty = true; lodUpdate(); }, sim: (secs, ctl) => { const out = []; const n = Math.round(secs / FIXED); for (let i = 0; i < n; i++) { const wx = wxOf(truck.pos.x), wy = wyOf(truck.pos.z); refreshCarRoads(wx, wy); if (i % 60 === 0) { truck.surfCache = C.surfaceAt(wx, wy, truck.pos.y); lodUpdate(); } if (i % 6 === 0) truck.waterY = C.waterAt(wx, wy).lvl; truck.ctl = Object.assign({ thr: 0, brk: 0, steer: 0, hb: 0 }, typeof ctl === 'function' ? ctl(i * FIXED, truck) : ctl); truck.step(FIXED); collideObstacles(truck); if (Math.abs(truck.pos.x) > 2500 || Math.abs(truck.pos.z) > 2500) rebase(Math.round(wxOf(truck.pos.x) / 1000) * 1000, Math.round(wyOf(truck.pos.z) / 1000) * 1000); if (i % 120 === 0) out.push([+(i * FIXED).toFixed(1), +truck.speed.toFixed(1), truck.gear, Math.round(truck.rpm), +truck.up.y.toFixed(2), GQ.road ? 1 : 0, +(truck.pos.y - ground(truck.pos.x, truck.pos.z).h).toFixed(2)]); } return out; }, G, truck, C, NODES, scene, renderer, camera, startAt, STARTS, U, vehicles, setCam: (m) => { camMode = m; }, setView: (yaw, pitch, dist) => { camYaw = yaw; camPitch = pitch; if (dist) camDist = dist; lookIdle = -1e9; }, truckModel, cabView, PAINTS, ground, wxOf, wyOf, region: () => region, sunVector, FOOT, updateFoot, toggleFoot, toggleFly, keys, pressed, findInteraction, OBST, WEATHERS, skyNow: () => { updateAtmosphere(0); updateSkyCube(true); updateEnv(true); }, postMat, frameRender: () => { updateSkyCube(false); renderFrame(); } };
     requestAnimationFrame(frame);
   } catch (e) {
     console.error(e);
