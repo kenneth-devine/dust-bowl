@@ -869,7 +869,10 @@ function vegDensity(grp, h, lat, lon, slope, forest, rough) {
   if (pr > 0) { const k = 1 - pr * 0.985; dens[T_BRD] *= k; dens[T_CON] *= k * k; dens[T_DEAD] *= k; dens[T_JUN] *= k; dens[T_SHR] = Math.max(dens[T_SHR], .004 * pr); }
   if (grp === HOTDES) dens[T_DEAD] *= 0.4;
   if (h > tl) { for (let i = 0; i < NTYPES; i++) if (i !== T_ROCK && i !== T_SHR) dens[i] *= Math.max(0, 1 - (h - tl) / 200); dens[T_ROCK] += .002; }
-  if (slope > 0.6) { for (let i = 0; i < NTYPES; i++) dens[i] *= 0.35; }
+  // steep ground (slope = rise / run): bushes and small plants thin out from ~27 deg and are gone
+  // past ~40 deg; trees hold on a little longer (gone past ~45 deg). Rocks stay (cliffs get more).
+  const steepS = 1 - sstep(0.5, 0.85, slope), steepT = 1 - sstep(0.65, 1.0, slope);
+  for (let i = 0; i < NTYPES; i++) if (i !== T_ROCK) dens[i] *= (i === T_CON || i === T_BRD || i === T_DEAD || i === T_PALM) ? steepT : steepS;
   dens[T_ROCK] += .004 * sstep(0.35, 0.9, slope) + .0012 * rough;
   return dens;
 }
@@ -1192,7 +1195,8 @@ function buildNode0(level, ix, iy) {
         case T_PALM: sc = 9 + r2 * 8; sxz = sc; pitch = (r3 - 0.5) * 0.12; cr_ = .3; cg = .34; cb = .16; break;
       }
       if (pick !== T_ROCK && pick !== T_PALM && hash2(GX, GY, 91) < 0.07 && pick !== T_SHR) { pick = T_DEAD; cr_ = .33; cg = .29; cb = .25; }
-      lists[pick].push(x - x0, h - (pick === T_ROCK ? sc * 0.35 : 0.2), -(y - y0), yaw, pitch, roll, sxz, sc, cr_, cg, cb);
+      // on a slope sink the plant by its downhill overhang, so it does not hover on the low side
+      lists[pick].push(x - x0, h - (pick === T_ROCK ? sc * 0.35 : 0.2 + Math.min(slope, 1) * Math.min(sxz, 3) * 0.35), -(y - y0), yaw, pitch, roll, sxz, sc, cr_, cg, cb);
     }
     out.veg = [];
     for (let t = 0; t < NTYPES; t++) {

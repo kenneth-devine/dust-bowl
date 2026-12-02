@@ -1037,7 +1037,8 @@ function buildNodeObjects(n, m) {
           const px = lx * B[o + 4], pz = lz * B[o + 5];
           addObstacle(n, { t: 'c', x: wx + px * Math.cos(yaw) + pz * Math.sin(yaw), y: wy + px * Math.sin(yaw) - pz * Math.cos(yaw), r: lx === 0.18 || lx === -0.18 ? 0.6 : 0.3, h: B[o + 1] + 6 });
         }
-        const lid = (kind === 2 ? 'p' : 'b') + Math.round(id);
+        // ids from the position: the id slot is float32 and loses digits (live ids are large), so ids collided
+        const lid = (kind === 2 ? 'p' : 'b') + Math.round(wx) + '_' + Math.round(wy);
         n.loot.push({ id: lid, kind: kind === 2 ? 'pump' : 'house', x: wx, y: wy, r: kind === 2 ? 12 : Math.max(B[o + 4], B[o + 5]) / 2 + 5 });
       }
     }
@@ -1061,7 +1062,7 @@ function buildNodeObjects(n, m) {
         const c = WRECK_COLS[Wd[o + 6]]; cols[i * 3] = c[0]; cols[i * 3 + 1] = c[1]; cols[i * 3 + 2] = c[2];
         const wx = m.x0 + Wd[o], wy = m.y0 - Wd[o + 2], yaw = Wd[o + 3];
         addObstacle(n, { t: 'b', x: wx, y: wy, hx: 2.5, hy: 1.0, c: Math.cos(yaw), s: Math.sin(yaw), h: Wd[o + 1] + 1.8, wreck: true });
-        n.loot.push({ id: 'w' + Wd[o + 7], kind: 'wreck', x: wx, y: wy, r: 5.5 });
+        n.loot.push({ id: 'w' + Math.round(wx) + '_' + Math.round(wy), kind: 'wreck', x: wx, y: wy, r: 5.5 });   // position id (see husks)
       });
       g.add(instanced(WRECK_GEO[v], wreckMat, mats, cols, true, true));
     });

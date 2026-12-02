@@ -13,6 +13,7 @@ A meditative driving game. Priority order: driving feel > scenery and atmosphere
 - Physics must sample what is rendered (level-0 height grids + road profile). If you change mesh resolution or triangulation, change `terrainH()` in main.js too.
 - Keep the page loadable from a static server with no build step. three.js is vendored in `js/three.module.js` (r170).
 - Live data must stay deterministic too: anything a node build reads from live tiles must be covered by `C.liveNeeds()` for that node (the main thread holds the node until those tiles are settled). Cache derived values (road heights, bridge chains) only when every tile involved is settled. Never mix z13 and z14 vector data in one computation.
+- Local dev server: `python3 tools/serve.py` (caching off, so reloads pick up edits).
 - After changes run `node test_core.js` (or `jsc`, see README), then `python3 tools/cdp.py look …` at a few places, and look at the screenshots.
 
 ## Roadmap
@@ -22,6 +23,8 @@ A meditative driving game. Priority order: driving feel > scenery and atmosphere
 Goal: true 1:1 detail where the player is, baked data everywhere else as fallback.
 
 **Done (Nov 2026):** Terrarium elevation pyramid (z13 near → z7 far), OSM roads (5 live classes incl. one-way carriageways and dirt tracks, names/shields, real bridges incl. overpasses), OSM building footprints as husks, OSM fuel stations, IndexedDB cache, offline fallback. Source: OpenFreeMap (Overpass was at capacity; one vector tile carries roads, buildings, POIs, water and land cover). z13 vector tiles are used for far roads; z13 buildings are merged into one feature, so footprints always come from z14.
+
+**In progress:** live ground cover and real water with a retro tropical water shader. Full plan, code pointers and test spots: `docs/NEXT-ground-cover-water.md`. Start there.
 
 **Next:** OSM water (lakes/rivers polygons + waterway lines in the same tiles; carve and render, re-enable water collection), land cover from the `landcover`/`landuse` layers, tunnels (terrain holes or portals), rail lines (`class=rail`), provider split into `providers/` if it grows.
 
