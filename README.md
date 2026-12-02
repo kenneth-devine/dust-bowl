@@ -1,20 +1,116 @@
+<div align="center">
+
 # Dustline
 
-A chill post-apocalyptic driving game across the continental United States at 1:1 scale.
-The world is generated from real public data plus deterministic procedural detail.
-It runs in the browser (three.js r170, no build step).
+**A quiet road trip across an empty America, at 1:1 scale.**
 
-## Run it
+The whole lower 48, built from real map data. Real roads, real mountains, real lakes, real towns.
+No people left. Just you, an old pickup, and a few thousand miles of highway.
+
+<br>
+
+<a href="https://kenneth-devine.github.io/dust-bowl/"><img alt="Play in your browser" src="https://img.shields.io/badge/%E2%96%B6%20%20PLAY%20IN%20YOUR%20BROWSER-free%2C%20no%20install-e8a33a?style=for-the-badge&labelColor=1b1f24" height="56"></a>
+
+<sub>Desktop browser with WebGL (Chrome, Edge, Firefox, Safari). Keyboard or gamepad. Nothing to download.</sub>
+
+<br><br>
+
+<a href="https://kenneth-devine.github.io/dust-bowl/"><img src="docs/img/hero_dusk.jpg" alt="Driving US 163 near Monument Valley at dusk" width="100%"></a>
+
+</div>
+
+## What it is
+
+Dustline is a meditative driving game. Pick a spot on the map and drive. Every road from OpenStreetMap is there,
+from interstates to dirt tracks, on real elevation data, so mountain passes climb the way they really do and the
+desert is as long as it really is. Drift mountain roads, follow rivers, cross salt flats at full speed, get out
+and walk into the empty towns.
+
+- **The real continent.** Live elevation, roads, bridges, buildings, lakes, rivers, coastlines and ground cover
+  stream in around you. Offline, a built-in map of the whole country takes over.
+- **A truck that feels good.** Grip that changes on asphalt, dirt, sand, snow, mud and salt. Drifts, jumps,
+  power mode, cab and hood cameras. In deep water it floats.
+- **Weather and light.** Volumetric clouds, golden hours, starry nights, rain in the Pacific Northwest, haze in
+  the desert.
+- **Light survival.** Fuel, water and repairs. Search wrecks, crates and barrels; collect and boil water from
+  lakes and rivers. Never punishing.
+- **Explore on foot.** Walk into any building's ground floor with a flashlight. Fly (noclip) to look around.
+
+## Gallery
+
+<table>
+<tr>
+<td width="50%"><img src="docs/img/open_road.jpg" alt="US 163, Utah"><br><sub>US 163, Utah: the long straight</sub></td>
+<td width="50%"><img src="docs/img/rockies.jpg" alt="Colorado Rockies"><br><sub>Above the tree line in the Colorado Rockies</sub></td>
+</tr>
+<tr>
+<td><img src="docs/img/keys.jpg" alt="Florida Keys"><br><sub>The Florida Keys</sub></td>
+<td><img src="docs/img/tahoe.jpg" alt="Lake Tahoe"><br><sub>Lake Tahoe from Kings Beach</sub></td>
+</tr>
+<tr>
+<td><img src="docs/img/powell.jpg" alt="Lake Powell"><br><sub>Lake Powell</sub></td>
+<td><img src="docs/img/salt_flats.jpg" alt="Salt flats"><br><sub>Bonneville, Badwater and other salt flats and dry lakes</sub></td>
+</tr>
+<tr>
+<td><img src="docs/img/river_town.jpg" alt="Steubenville, Ohio"><br><sub>Steubenville, Ohio, and the Ohio River</sub></td>
+<td><img src="docs/img/night_drive.jpg" alt="Night drive near Las Vegas"><br><sub>Night drive outside Las Vegas</sub></td>
+</tr>
+<tr>
+<td><img src="docs/img/town_street.jpg" alt="Abandoned town street"><br><sub>Empty main streets</sub></td>
+<td><img src="docs/img/flashlight.jpg" alt="Inside a building with a flashlight"><br><sub>Inside, with the flashlight</sub></td>
+</tr>
+</table>
+
+## How to play
+
+| Key | What it does |
+|---|---|
+| **W A S D** / arrows | Drive, steer, brake, reverse |
+| **Space** | Handbrake (drifts) |
+| **Q** | Power mode for steep climbs |
+| **M** | Road atlas: click to set a waypoint, or drop the truck anywhere in the US |
+| **X** | Get out and walk (E searches, L flashlight) |
+| **Z** | Fly (noclip) |
+| **C** | Change camera |
+| **G** | Quick menu: time of day, weather, god mode |
+| **Esc** | Pause, settings, all controls |
+
+Tip: open the atlas (**M**), type coordinates such as `36.998, -110.098` (Monument Valley) or a town name, and drop the truck there.
+
+### All controls
+
+W A S D / arrows drive · Space handbrake · H parking brake · Q power mode · X get out / in (on foot: first person, Shift run, Space jump, E search, L flashlight) · Z fly (noclip; mouse wheel sets speed up to 3 km/s, Space up, Ctrl down) · E search / collect water · F jerry can · B drink · V repair · R recover · C camera · I washer and wipers · L lights · N radio · M atlas · P hide HUD · G quick menu · Esc pause. Gamepad supported (B toggles power mode). In the atlas (M), click to set a waypoint (or type coordinates such as `36.998, -110.098`, `36°59'53"N 110°5'54"W`, or a town name), then drop the truck at the nearest road or exactly at the waypoint for off-road exploring. Zoom with the wheel, a trackpad pinch, the + / − buttons or keys; ◎ centres on you. Map styles: Atlas (our relief, OSM water and roads, works offline for places you have been), Roads (Esri street map: street, town and feature names), Topo (Esri topographic) and Satellite (Esri imagery, with an optional roads-and-places labels overlay). The atlas is Web Mercator; its own tiles are rendered in the fetcher worker from the Terrarium and OpenMapTiles tiles of the same z/x/y. Settings can turn off collisions with trees and rocks. Water slows the truck; in deep water it floats and paddles slowly (an arcade boat). E at a lake, river or stream collects and boils water (sea water is not drinkable).
+
+The quick menu (G) stays open while you drive. It sets the time of day and time speed, locks the weather (Auto hands it back to the biome), toggles God mode (no truck damage, no fuel use; remembered), spawns the truck in front of you or on the nearest road (any real road, tracks included; a road more than 1.5 km away loads the world there first), and has dev tools: refill supplies, fly, spawn or clear raiders, hide the HUD, copy lat/lon, and a readout of position, fps, render scale, nodes and pending map tiles.
+
+## Run it on your own computer
+
+You only need this to change the game. Any static web server works:
 
 ```bash
-python3 tools/serve.py           # http://localhost:8765, caching off so a reload picks up edits
-# open http://localhost:8765
+git clone https://github.com/kenneth-devine/dust-bowl.git
+cd dust-bowl
+python3 tools/serve.py           # then open http://localhost:8765 (caching off, so a reload picks up edits)
 ```
 
 Any static server works. The page loads ~8 MB of baked data from `data/` (binary layers are packed as lossless PNGs, see tools/BAKE.md).
 
 With an internet connection the game also streams **live map data** around you (on by default, Settings → Map data):
 real elevation (AWS Terrain Tiles, ~15–30 m), real roads including dirt tracks, real bridges, real building footprints, fuel stations, ground cover, lakes, rivers and coastlines (OpenStreetMap via OpenFreeMap vector tiles). Tiles are cached in IndexedDB, so places you have visited load offline. If the services can't be reached the game falls back to the built-in map.
+
+## Credits and data
+
+- Map data © [OpenStreetMap](https://www.openstreetmap.org/copyright) contributors (ODbL), vector tiles by
+  [OpenFreeMap](https://openfreemap.org/).
+- Elevation: [AWS Terrain Tiles](https://registry.opendata.aws/terrain-tiles/) (Mapzen / Tilezen; USGS 3DEP,
+  SRTM, ETOPO1 and others).
+- Built-in map: [Natural Earth](https://www.naturalearthdata.com/), NOAA ETOPO2v2, Köppen-Geiger climate (kgcpy).
+- Atlas map styles: Esri (street, topographic and satellite tiles).
+- Rendering: [three.js](https://threejs.org/) r170.
+
+---
+
+# How it works
 
 ## What is real and what is procedural
 
@@ -94,12 +190,6 @@ level 0, `bldPlan()` / `bldEmit()` in `js/core.js`) it is a real building:
   the ceiling (`roomAt()`, `collideFoot()`); containers are obstacles.
 
 Further away the same boxes are instanced with the same shader (no interiors, windows painted on every floor).
-
-## Controls
-
-W A S D / arrows drive · Space handbrake · H parking brake · Q power mode · X get out / in (on foot: first person, Shift run, Space jump, E search, L flashlight) · Z fly (noclip; mouse wheel sets speed up to 3 km/s, Space up, Ctrl down) · E search / collect water · F jerry can · B drink · V repair · R recover · C camera · I washer and wipers · L lights · N radio · M atlas · P hide HUD · G quick menu · Esc pause. Gamepad supported (B toggles power mode). In the atlas (M), click to set a waypoint (or type coordinates such as `36.998, -110.098`, `36°59'53"N 110°5'54"W`, or a town name), then drop the truck at the nearest road or exactly at the waypoint for off-road exploring. Zoom with the wheel, a trackpad pinch, the + / − buttons or keys; ◎ centres on you. Map styles: Atlas (our relief, OSM water and roads, works offline for places you have been), Roads (Esri street map: street, town and feature names), Topo (Esri topographic) and Satellite (Esri imagery, with an optional roads-and-places labels overlay). The atlas is Web Mercator; its own tiles are rendered in the fetcher worker from the Terrarium and OpenMapTiles tiles of the same z/x/y. Settings can turn off collisions with trees and rocks. Water slows the truck; in deep water it floats and paddles slowly (an arcade boat). E at a lake, river or stream collects and boils water (sea water is not drinkable).
-
-The quick menu (G) stays open while you drive. It sets the time of day and time speed, locks the weather (Auto hands it back to the biome), toggles God mode (no truck damage, no fuel use; remembered), spawns the truck in front of you or on the nearest road (any real road, tracks included; a road more than 1.5 km away loads the world there first), and has dev tools: refill supplies, fly, spawn or clear raiders, hide the HUD, copy lat/lon, and a readout of position, fps, render scale, nodes and pending map tiles.
 
 ## Testing
 
