@@ -70,8 +70,9 @@ and walk into the empty towns.
 | **Space** | Handbrake (drifts) |
 | **Q** | Power mode for steep climbs |
 | **M** | Road atlas: click to set a waypoint, or drop the truck anywhere in the US |
-| **X** | Get out and walk (E searches, L flashlight) |
-| **Tab** | Inventory: backpack, hotbar; the cab or the truck bed and racks when you are at the truck |
+| **X** | Get out and walk (L flashlight) |
+| **Right-click** (hold) | On foot: use what the dot in the middle points at (crates, wrecks, pumps, items on the ground, water), or the item in your hand (eat, drink, bandage). Jerry can in hand + truck: pour fuel. Wrench in hand + truck: repair with scrap from your backpack |
+| **E** | Inventory: backpack, hotbar; the cab or the truck bed and racks when you are at the truck. Drag an item out to drop it |
 | **1 - 5** | Take a hotbar item in hand |
 | **Z** | Fly (noclip) |
 | **C** | Change camera |
@@ -203,8 +204,10 @@ grid size, stack, weight, mount tags, resources, food values, real size). Contai
 `data/containers.json`. Logic: `js/inventory.js` (no DOM; `node test_inventory.mjs`). Screen: `js/invui.js`. Game
 hooks (actions, looting, truck mounts, hotbar, saves): the INVENTORY AND ITEMS section of `js/main.js`.
 
-Items without a 3D model show as purple-black checker cubes at their real size (racked on the truck, dropped, in hand).
-Models go to `models/items/<id>.glb` (format and size rules: `docs/INVENTORY.md` section 9).
+Item models live in `models/items/<id>.glb` (format and size rules: `docs/INVENTORY.md` section 9; set `model` in
+`data/items.json`). `js/itemmodels.js` loads them (three.js GLTFLoader, vendored) and draws the inventory icons from
+them at start. Items without a model show as purple-black checker cubes at their real size (racked on the truck,
+dropped, in hand) and a checker in the grids.
 
 ## Testing
 

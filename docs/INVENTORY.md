@@ -258,22 +258,34 @@ To match the low-poly aesthetic of the trees, truck, and buildings:
 * **Looting (section 5):** crates and barrels in buildings, wrecks and raider buggies open a grid; items are revealed one
   at a time (their `searchTimeSec`), revealed items can be taken at once, moving (WASD) or Esc stops the search, and
   every container keeps its state in the save. Loot is rolled from the container's position, so it is the same each time.
-* **Uses wired to today's game:** water bottles (B or Drink: +30 water; refill at lakes and rivers or from the jug),
-  jerry can (F or Pour at the truck; with the can in hand: E at the truck pours, E at a wreck siphons, a pump fills it),
-  repair (V: toolkit + scrap +20, or duct tape +10), flashlight (L on foot; ~2 game hours per set of batteries),
-  batteries, ammo boxes (Unpack), road atlas (opens the map), cassettes (each adds a radio station).
+* **Controls (Dec 2026 rework):** E opens the inventory (Tab too); drag an item out of the panels to drop it. On foot,
+  a small dot marks the middle of the screen and right-click (held, with a progress bar) does what fits the target and
+  the item in hand: open crates, barrels, wrecks and raider buggies; pick up dropped items; collect water at lakes and
+  rivers; jerry can in hand: fill it at a pump (each pump holds 25-60 L), siphon a wreck, pour it into the truck (while
+  you look at the truck); wrench in hand, looking at the truck: repair with scrap from your backpack (+20 each); duct
+  tape in hand: +10; food, water bottles and medical items in hand: eat, drink, use. Nothing in the world works from
+  the cab. F, B and V are gone. Fuel and Truck meters show in the cab; outside only while you look at the truck with a
+  jerry can (fuel) or a wrench (structure, with your scrap count).
+* **Food and health (light):** Food (two game days from full to empty) and Health (shown below 100). Food items apply
+  their `consumables.cold` values (hunger, thirst, health); medical items add `health`. Health only drops while food or
+  water is empty, never below 10, and comes back when both are above 40.
+* **Other uses wired to today's game:** flashlight (L on foot; ~2 game hours per set of batteries), batteries, ammo boxes
+  (Unpack), road atlas (opens the map), cassettes (each adds a radio station), the water jug (fills bottles).
 * **Placeholders:** items without a model are purple-black checker cubes at their real size: on the truck racks, dropped
-  on the ground (E picks them up) and in hand. In the grids, the checker pattern stands in for the icon.
+  on the ground and in hand. In the grids, the checker pattern stands in for the icon.
 
 **Waiting for other systems** (items exist, can be found, carried and stored; Use is shown greyed out with the reason)
 
-* Hunger, health, rest and fatigue: all food, medical items, coffee, thermos, bedroll.
+* Rest and fatigue: coffee, thermos, bedroll. Cooking (the cooked food values wait for campfires).
 * Weapons and mutants: rifle, shotgun, ammo, scope, crowbar and hatchet as weapons, road flares, the indoor wake roll
   for search noise (and the rummaging sound).
 * Campfires and cooking (lighter, lighter fluid, firewood, recipes), truck grime / rust / paint (sponge, wire brush,
-  spray paint), photo mode (camera), binoculars, tyre punctures (spare tyre), chopping trees (hatchet).
-* Quick physical grab from the exterior racks (pressing E while looking at a racked item), the generic crates that fill
-  the bed as it fills, and looted containers that stay visibly open.
+  spray paint), photo mode (camera), binoculars, tyre punctures (spare tyre), chopping trees (hatchet), bigger repairs
+  (toolkit).
+* Quick physical grab from the exterior racks (right-click while looking at a racked item), the generic crates that
+  fill the bed as it fills, and looted containers that stay visibly open.
 
-**Models:** follow section 9. Put `models/items/<id>.glb` in the repo and set `model` in `data/items.json`; the loader
-(three.js GLTFLoader r170), icon rendering and model swapping for the checker cubes come with the first models.
+**Models (Dec 2026):** bandage, granola bar, jerry can and scrap metal are in `models/items/` and set in
+`data/items.json`; `js/itemmodels.js` loads them (three.js GLTFLoader r170, vendored in `js/`) and renders the grid
+icons. The water bottle and the new wrench are listed in `models/items/index.json`, but their `.glb` files are not in
+the repo yet: they stay checker cubes until the files are added and `model` is set.

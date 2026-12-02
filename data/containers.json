@@ -384,6 +384,14 @@
       1,
       1
      ]
+    },
+    {
+     "id": "wrench",
+     "p": 0.12,
+     "n": [
+      1,
+      1
+     ]
     }
    ],
    "hit": 0.5
@@ -447,6 +455,14 @@
     {
      "id": "lighter_fluid",
      "p": 0.06,
+     "n": [
+      1,
+      1
+     ]
+    },
+    {
+     "id": "wrench",
+     "p": 0.12,
      "n": [
       1,
       1
@@ -578,6 +594,14 @@
       1,
       1
      ]
+    },
+    {
+     "id": "wrench",
+     "p": 0.12,
+     "n": [
+      1,
+      1
+     ]
     }
    ],
    "hit": 0.5
@@ -686,14 +710,29 @@
   "_about": "the new-game loadout: container -> [id, n, resource fraction]",
   "backpack": [
    [
+    "flashlight",
+    1,
+    1
+   ],
+   [
     "water_bottle",
     2,
     1
    ],
    [
-    "flashlight",
+    "wrench",
     1,
-    1
+    null
+   ],
+   [
+    "granola_bar",
+    2,
+    null
+   ],
+   [
+    "scrap_metal",
+    2,
+    null
    ],
    [
     "batteries",
@@ -705,6 +744,11 @@
    [
     "batteries",
     1,
+    null
+   ],
+   [
+    "bandage",
+    2,
     null
    ]
   ],
