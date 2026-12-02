@@ -1775,7 +1775,8 @@ function updateCamera(dt, v) {
   const flatF = _v1.set(v.fwd.x, 0, v.fwd.z).normalize();
   if (speed > 3) { const vd = _v2.set(v.v.x, 0, v.v.z).normalize(); flatF.lerp(vd, clamp((speed - 3) / 12, 0, 0.6)).normalize(); }
   lookIdle += dt;
-  if (lookIdle > 2.5 && speed > 3) {   // the view eases back to the road only while driving camYaw = damp(camYaw, 0, 1.6, dt); camPitch = damp(camPitch, 0, 1.6, dt); }
+  // the view eases back to the road only while driving
+  if (lookIdle > 2.5 && speed > 3) { camYaw = damp(camYaw, 0, 1.6, dt); camPitch = damp(camPitch, 0, 1.6, dt); }
   let target = _v3, look = _v4;
   const fast = clamp((speed - 10) / 50, 0, 1);   // 0 below ~22 mph, 1 at ~135 mph
   if (camMode === 0) {
