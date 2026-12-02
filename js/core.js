@@ -168,6 +168,7 @@ const LL = [0, 0, 0];
    ===================================================================== */
 const LIVE = C.LIVE = { on: false, dem: new Map(), vec: new Map(), lines: new Map(), bend: new Map() };
 const ZV = 14, ZROAD = 13;
+let cvLast = null;                               // coverAt() one-point cache
 const ZT = [13, 13, 12, 11, 10, 9, 8, 7];        // terrain elevation zoom per LOD level
 const ZVL = [14, 14, 13, 13];                    // vector tile zoom per LOD level (z13: 1/4 the bytes)
 let VZ = ZV;                                     // vector zoom in use (buildNode sets it; physics = z14)
@@ -273,7 +274,7 @@ function bendNear(z, x, y, seen) {
 }
 /* install a decoded vector tile (see fetcher.js for the format) */
 C.addVec = function (z, x, y, t) {
-  const k = tk(z, x, y);
+  const k = tk(z, x, y); cvLast = null;
   if (LIVE.vec.has(k)) C.dropVec(k);
   if (!t) { LIVE.vec.set(k, null); return; }
   const R = t.roads, ids = [];
@@ -290,9 +291,85 @@ C.addVec = function (z, x, y, t) {
     LIVE.lines.set(id, L); ids.push(id);
     if (L.br) { addBend(z, px[0], py[0], id); addBend(z, px[n - 1], py[n - 1], id); }
   }
-  LIVE.vec.set(k, { z, x, y, ids, bld: t.bld, fuel: t.fuel });
+  let cov = null;
+  if (t.cov && t.cov.n) {   // bounding box per polygon, for fast rejection
+    const V = t.cov, bb = new Float64Array(V.n * 4);
+    for (let f = 0; f < V.n; f++) {
+      let a = 1e12, b = 1e12, c = -1e12, d = -1e12;
+      for (let q = V.ro[V.fo[f]] * 2, e = V.ro[V.fo[f + 1]] * 2; q < e; q += 2) { a = Math.min(a, V.xy[q]); c = Math.max(c, V.xy[q]); b = Math.min(b, V.xy[q + 1]); d = Math.max(d, V.xy[q + 1]); }
+      bb[f * 4] = a; bb[f * 4 + 1] = b; bb[f * 4 + 2] = c; bb[f * 4 + 3] = d;
+    }
+    cov = { n: V.n, cls: V.cls, fo: V.fo, ro: V.ro, xy: V.xy, bb };
+  }
+  LIVE.vec.set(k, { z, x, y, ids, bld: t.bld, fuel: t.fuel, cov });
 };
+/* ---------------- ground cover (live OSM landcover, z14 only) ----------------
+   Ground type per point. Later numbers win where polygons overlap. Even-odd fill, so holes work. */
+const COV_NONE = 0, COV_GRASS = 1, COV_FARM = 2, COV_SCRUB = 3, COV_WOOD = 4, COV_WET = 5, COV_ROCK = 6, COV_SAND = 7, COV_ICE = 8;
+C.COV = { NONE: COV_NONE, GRASS: COV_GRASS, FARM: COV_FARM, SCRUB: COV_SCRUB, WOOD: COV_WOOD, WET: COV_WET, ROCK: COV_ROCK, SAND: COV_SAND, ICE: COV_ICE };
+/* fill a (n x n) grid of samples at x0 + i*d, y0 + j*d with the cover class. Returns null when no polygon touches the box. */
+function coverGrid(x0, y0, d, n) {
+  const x1 = x0 + (n - 1) * d, y1 = y0 + (n - 1) * d;
+  const polys = [];
+  for (const k of tilesFor(ZV, x0 - 1, y0 - 1, x1 + 1, y1 + 1, new Set())) {
+    const t = LIVE.vec.get(k); if (!t || !t.cov) continue;
+    const V = t.cov;
+    for (let f = 0; f < V.n; f++) {
+      const o = f * 4;
+      if (V.bb[o + 2] < x0 || V.bb[o] > x1 || V.bb[o + 3] < y0 || V.bb[o + 1] > y1) continue;
+      polys.push({ V, f, c: V.cls[f], k });
+    }
+  }
+  if (!polys.length) return null;
+  polys.sort((a, b) => a.c - b.c || a.k - b.k || a.f - b.f);    // total order: identical in every core
+  const grid = new Uint8Array(n * n), xs = [];
+  for (const P of polys) {
+    const V = P.V, o = P.f * 4;
+    const j0 = Math.max(0, Math.ceil((V.bb[o + 1] - y0) / d)), j1 = Math.min(n - 1, Math.floor((V.bb[o + 3] - y0) / d));
+    for (let j = j0; j <= j1; j++) {
+      const y = y0 + j * d; xs.length = 0;
+      for (let r = V.fo[P.f]; r < V.fo[P.f + 1]; r++) {
+        for (let q = V.ro[r], e = V.ro[r + 1] - 1; q < e; q++) {
+          const ay = V.xy[q * 2 + 1], by = V.xy[q * 2 + 3];
+          if ((ay <= y) === (by <= y)) continue;                   // half-open: a vertex on the row counts once
+          const ax = V.xy[q * 2], bx = V.xy[q * 2 + 2];
+          xs.push(ax + (y - ay) / (by - ay) * (bx - ax));
+        }
+      }
+      xs.sort((a, b) => a - b);
+      for (let m = 0; m + 1 < xs.length; m += 2) {
+        const i0 = Math.max(0, Math.ceil((xs[m] - x0) / d)), i1 = Math.min(n - 1, Math.floor((xs[m + 1] - x0) / d));
+        for (let i = i0; i <= i1; i++) grid[j * n + i] = P.c;
+      }
+    }
+  }
+  return grid;
+}
+/* the same lookup for one point (physics). Matches coverGrid: highest class among the polygons that hold the point. */
+function coverAt(x, y) {
+  if (!LIVE.on) return 0;
+  if (cvLast && Math.abs(x - cvLast[0]) < 2 && Math.abs(y - cvLast[1]) < 2) return cvLast[2];
+  const t = vecAt(x, y, ZV); let best = 0;
+  if (t && t.cov) {
+    const V = t.cov;
+    for (let f = 0; f < V.n; f++) {
+      const c = V.cls[f], o = f * 4;
+      if (c <= best || x < V.bb[o] || x > V.bb[o + 2] || y < V.bb[o + 1] || y > V.bb[o + 3]) continue;
+      let inside = false;
+      for (let r = V.fo[f]; r < V.fo[f + 1]; r++) for (let q = V.ro[r], e = V.ro[r + 1] - 1; q < e; q++) {
+        const ay = V.xy[q * 2 + 1], by = V.xy[q * 2 + 3];
+        if ((ay <= y) === (by <= y)) continue;
+        if (x < V.xy[q * 2] + (y - ay) / (by - ay) * (V.xy[q * 2 + 2] - V.xy[q * 2])) inside = !inside;
+      }
+      if (inside) best = c;
+    }
+  }
+  cvLast = [x, y, best];
+  return best;
+}
+C.coverAt = coverAt;
 C.dropVec = function (k) {
+  cvLast = null;
   const t = LIVE.vec.get(k); LIVE.vec.delete(k);
   if (!t) return;
   for (const id of t.ids) {
@@ -841,7 +918,7 @@ C.prairie = prairie;
 const T_CON = 0, T_BRD = 1, T_DEAD = 2, T_SHR = 3, T_SAG = 4, T_JOS = 5, T_ROCK = 6, T_JUN = 7, T_PALM = 8, NTYPES = 9;
 C.NTYPES = NTYPES;
 const dens = new Float32Array(NTYPES);
-function vegDensity(grp, h, lat, lon, slope, forest, rough) {
+function vegDensity(grp, h, lat, lon, slope, forest, rough, cv) {
   dens.fill(0);
   const pr = prairie(lon, lat, grp);
   const sl = snowline(lat), tl = sl - 150;
@@ -874,7 +951,40 @@ function vegDensity(grp, h, lat, lon, slope, forest, rough) {
   const steepS = 1 - sstep(0.5, 0.85, slope), steepT = 1 - sstep(0.65, 1.0, slope);
   for (let i = 0; i < NTYPES; i++) if (i !== T_ROCK) dens[i] *= (i === T_CON || i === T_BRD || i === T_DEAD || i === T_PALM) ? steepT : steepS;
   dens[T_ROCK] += .004 * sstep(0.35, 0.9, slope) + .0012 * rough;
+  if (cv) coverVeg(dens, cv, grp, h);
   return dens;
+}
+/* share of each ground type in the 3 x 3 samples around (ci, cj), kernel 1 2 1 */
+const CW = new Float32Array(9);
+function cvShare(g, n, ci, cj, w) {
+  w.fill(0);
+  for (let b = -1; b <= 1; b++) for (let a = -1; a <= 1; a++) {
+    const u = ci + a, v = cj + b; if (u < 0 || v < 0 || u >= n || v >= n) continue;
+    w[g[v * n + u]] += (2 - Math.abs(a)) * (2 - Math.abs(b)) / 16;
+  }
+}
+/* real ground type overrides the climate guess (live OSM landcover) */
+function coverVeg(d, cv, grp, h) {
+  switch (cv) {
+    case COV_SAND: case COV_ICE: d.fill(0); break;                         // dunes, beaches, glaciers: bare
+    case COV_ROCK: { const r = d[T_ROCK]; d.fill(0); d[T_ROCK] = r * 3 + .003; d[T_SHR] = .0008; break; }
+    case COV_WET:
+      for (let i = 0; i < NTYPES; i++) d[i] *= i === T_DEAD ? 1.6 : i === T_ROCK ? 0 : 0.35;
+      d[T_SHR] = Math.max(d[T_SHR], .006); break;
+    case COV_WOOD:
+      for (const i of [T_CON, T_BRD, T_JUN, T_PALM]) d[i] *= 2.2;
+      if (d[T_CON] + d[T_BRD] + d[T_JUN] + d[T_PALM] < .012) {            // desert or steppe with a real wood: pick by height
+        if (grp === HOTDES || grp === COLDDES || grp === STEPPE) d[T_JUN] += .012; else if (h > 1400) d[T_CON] += .012; else d[T_BRD] += .012;
+      }
+      d[T_SHR] *= 0.5; break;
+    case COV_SCRUB:
+      for (const i of [T_CON, T_BRD, T_DEAD, T_PALM]) d[i] *= 0.2;
+      d[T_SHR] = Math.max(d[T_SHR], .024); break;
+    case COV_GRASS:
+      for (let i = 0; i < NTYPES; i++) if (i !== T_ROCK) d[i] *= 0.45; break;
+    case COV_FARM:
+      for (let i = 0; i < NTYPES; i++) d[i] *= i === T_ROCK ? 0.2 : 0.1; break;
+  }
 }
 const AUTUMN = [[0.78, 0.36, 0.1], [0.62, 0.17, 0.08], [0.84, 0.6, 0.16], [0.48, 0.3, 0.14], [0.36, 0.38, 0.14], [0.7, 0.48, 0.12]];
 
@@ -923,6 +1033,9 @@ function buildNode0(level, ix, iy) {
     if (rivers) h = riverCarve(h, rivers, x, y);
     hg[(j + 1) * G1 + (i + 1)] = h;
   }
+  // live ground cover on a half-cell grid (2 res + 1 samples a side), levels 0..2 only
+  const CN = res * 2 + 1;
+  const cover = LIVE.on && near ? coverGrid(x0, y0, dx / 2, CN) : null;
   // vertices
   const skirtN = res * 4, NV = nv + skirtN;
   const pos = new Float32Array(NV * 3), nor = new Int8Array(NV * 3), col = new Uint8Array(NV * 4), aux = new Uint8Array(NV * 2);
@@ -947,7 +1060,17 @@ function buildNode0(level, ix, iy) {
     if (towns.length) { const [ti] = townInfluence(towns, x, y); if (ti > 0) { const k = sstep(0, 0.4, ti) * (0.55 + 0.35 * nA(x / 90, y / 90)); r = mix(r, 92, k); gg = mix(gg, 88, k); b = mix(b, 82, k); } }
     if (prv > 0) { r = mix(r, 180 - 26 * pt, prv); gg = mix(gg, 152 - 20 * pt, prv); b = mix(b, 92 - 10 * pt, prv); }
     // greener near water, browner when steep
-    col[vi * 4] = clamp(r * fdark, 0, 255); col[vi * 4 + 1] = clamp(gg * fdark * (1 + forest * 0.06), 0, 255); col[vi * 4 + 2] = clamp(b * fdark, 0, 255);
+    let cr = r * fdark, cg = gg * fdark * (1 + forest * 0.06), cb = b * fdark;
+    if (cover) {                      // real ground type: 3 x 3 weighted share around the vertex, so edges blend
+      cvShare(cover, CN, i * 2, j * 2, CW);
+      if (CW[COV_WOOD] > 0) { const k = CW[COV_WOOD] * 0.14; cr *= 1 - k; cg *= 1 - k * 0.6; cb *= 1 - k; }
+      if (CW[COV_FARM] > 0) { const q = nA(x / 60, y / 60) > 0 ? 1 : 0, k = CW[COV_FARM] * 0.8; cr = mix(cr, q ? 150 : 106, k); cg = mix(cg, q ? 138 : 128, k); cb = mix(cb, q ? 72 : 58, k); }
+      if (CW[COV_WET] > 0) { const k = CW[COV_WET] * 0.85; cr = mix(cr, 62, k); cg = mix(cg, 72, k); cb = mix(cb, 46, k); }
+      if (CW[COV_ROCK] > 0) { const k = CW[COV_ROCK] * 0.7; cr = mix(cr, 132 - 20 * pt, k); cg = mix(cg, 120 - 18 * pt, k); cb = mix(cb, 108 - 16 * pt, k); }
+      if (CW[COV_SAND] > 0) { const k = CW[COV_SAND] * 0.92; cr = mix(cr, 222 - 14 * pt, k); cg = mix(cg, 202 - 14 * pt, k); cb = mix(cb, 148 - 14 * pt, k); }
+      if (CW[COV_ICE] > 0) { const k = CW[COV_ICE]; cr = mix(cr, 238, k); cg = mix(cg, 242, k); cb = mix(cb, 246, k); }
+    }
+    col[vi * 4] = clamp(cr, 0, 255); col[vi * 4 + 1] = clamp(cg, 0, 255); col[vi * 4 + 2] = clamp(cb, 0, 255);
     col[vi * 4 + 3] = clamp(roughA[vi] * 255, 0, 255);
     const sl = snowline(latA[vi]);
     const snow = clamp((h - sl + 160 * nA(x / 700, y / 700) + 90) / 260, 0, 1);
@@ -1167,7 +1290,8 @@ function buildNode0(level, ix, iy) {
       const grp = clim[vi];
       const slope = gridSlope(x, y);
       const forest = sstep(-0.1, 0.5, fbm(nD, x / 2600, y / 2600, 3));
-      const dn = vegDensity(grp, h, latA[vi], lonA[vi], slope, forest, roughA[vi]);
+      const cv = cover ? cover[Math.round(fj * 2) * CN + Math.round(fi * 2)] : 0;
+      const dn = vegDensity(grp, h, latA[vi], lonA[vi], slope, forest, roughA[vi], cv);
       // keep towns, water clear
       if (towns.length) { const [ti] = townInfluence(towns, x, y); if (ti > 0.15 && hash2(GX, GY, 44) > 0.06) continue; }
       if (hnat[vi] - h > 3) continue; // carved riverbed
@@ -1358,6 +1482,12 @@ C.surfaceAt = function (x, y, h) {
   const g = S.grp;
   const snow = h > snowline(S.lat) - 60 ? 1 : 0;
   if (snow) return 3;
+  const cv = coverAt(x, y);          // real ground type (live data) beats the climate guess
+  if (cv === COV_SAND) return 2;
+  if (cv === COV_ICE) return 3;
+  if (cv === COV_WET) return 5;      // mud
+  if (cv === COV_ROCK) return 1;
+  if (cv === COV_FARM || cv === COV_GRASS || cv === COV_WOOD) return 4;
   if (g === HOTDES) return 2;        // sand
   if (g === COLDDES || g === STEPPE || g === MED) return 1; // dirt
   return 4;                           // grass / soil

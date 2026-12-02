@@ -24,7 +24,7 @@ Goal: true 1:1 detail where the player is, baked data everywhere else as fallbac
 
 **Done (Nov 2026):** Terrarium elevation pyramid (z13 near → z7 far), OSM roads (5 live classes incl. one-way carriageways and dirt tracks, names/shields, real bridges incl. overpasses), OSM building footprints as husks, OSM fuel stations, IndexedDB cache, offline fallback. Source: OpenFreeMap (Overpass was at capacity; one vector tile carries roads, buildings, POIs, water and land cover). z13 vector tiles are used for far roads; z13 buildings are merged into one feature, so footprints always come from z14.
 
-**In progress:** live ground cover and real water with a retro tropical water shader. Full plan, code pointers and test spots: `docs/NEXT-ground-cover-water.md`. Start there.
+**In progress:** live ground cover and real water with a retro tropical water shader. Part A (OSM ground cover: sand, rock, wetland, wood, scrub, grass, farmland, ice) is done; Part B (water) is next. Full plan, code pointers and test spots: `docs/NEXT-ground-cover-water.md`. Start there.
 
 **Next:** OSM water (lakes/rivers polygons + waterway lines in the same tiles; carve and render, re-enable water collection), land cover from the `landcover`/`landuse` layers, tunnels (terrain holes or portals), rail lines (`class=rail`), provider split into `providers/` if it grows.
 

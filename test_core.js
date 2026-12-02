@@ -101,6 +101,11 @@ const tileA = { roads: roads([
   { pts: [P(-40, -120), P(-40, 120)], cls: 5, br: 0, name: 'Under Street', cs: -1, ce: -1 }]),   // passes under the bridge
   bld: Float64Array.from([bx0 - 300, by0 + 60, 14, 10, 0.3, 0, bx0 - 260, by0 - 70, 30, 20, 0, 40]),
   fuel: Float64Array.from([bx0 - 420, by0 + 30]) };
+// a 900 x 900 m sand polygon with a 160 m square hole (even-odd), west of the bridge
+const sq = (cx, cy, h) => [cx - h, cy - h, cx + h, cy - h, cx + h, cy + h, cx - h, cy + h, cx - h, cy - h];
+const SAND = { cx: bx0 - 350, cy: by0 + 520 }, HOLE = 80, HALF = 450;
+const ringsA = [sq(SAND.cx, SAND.cy, HALF), sq(SAND.cx, SAND.cy, HOLE)];
+tileA.cov = { n: 1, cls: Uint8Array.from([C.COV.SAND]), fo: Uint32Array.from([0, 2]), ro: Uint32Array.from([0, 5, 10]), xy: Float64Array.from(ringsA.flat()) };
 const tileB = { roads: roads([
   { pts: [P(0, 0.6), P(180)], cls: 1, br: 1, name: 'US 50', cs: kA, ce: -1 },
   { pts: [P(180), P(600)], cls: 1, br: 0, name: 'US 50', cs: -1, ce: -1 }]), bld: new Float64Array(0), fuel: new Float64Array(0) };
@@ -138,6 +143,28 @@ const nb = C.buildNode(0, Math.floor((bx0 - 260) / 256), Math.floor((by0 - 70) /
 check(nb.bld && [...Array(nb.bld.length / 9).keys()].some(i => Math.abs(nb.bld[i * 9 + 6] - 41) < 0.01), 'mapped building height used (40 m tower)');
 const nf = C.buildNode(0, Math.floor((bx0 - 420) / 256), Math.floor((by0 + 30) / 256));
 check(nf.bld && [...Array(nf.bld.length / 9).keys()].some(i => nf.bld[i * 9 + 7] === 2), 'fuel station becomes a pump canopy');
+/* ground cover: sand polygon (with a hole) from a live tile */
+{
+  check(C.coverAt(SAND.cx + 300, SAND.cy + 300) === C.COV.SAND, 'coverAt: inside the polygon is sand');
+  check(C.coverAt(SAND.cx, SAND.cy) === 0, 'coverAt: the hole is not sand');
+  check(C.coverAt(SAND.cx + 600, SAND.cy) === 0, 'coverAt: outside the polygon is not sand');
+  check(C.surfaceAt(SAND.cx + 300, SAND.cy - 300, 2000) === 2, 'surfaceAt: sand grip inside the polygon');
+  check(C.surfaceAt(SAND.cx, SAND.cy, 2000) !== 2, 'surfaceAt: no sand grip in the hole (cold desert = dirt)');
+  // plants snap to a half-cell sample (<= 1.6 m): ignore a 2 m band along the polygon edges
+  const E = 2, inSand = (x, y) => Math.abs(x - SAND.cx) < HALF - E && Math.abs(y - SAND.cy) < HALF - E && !(Math.abs(x - SAND.cx) < HOLE + E && Math.abs(y - SAND.cy) < HOLE + E);
+  const plants = (nd) => { let n = 0, bad = 0; for (const g of nd.veg || []) for (let q = 0; q < g.n; q++) { const x = nd.x0 + g.m[q * 16 + 12], y = nd.y0 - g.m[q * 16 + 14]; if (inSand(x, y)) n++; } return n; };
+  const cells = []; for (const dxn of [-1, 0, 1]) for (const dyn of [0, 1, 2]) cells.push([Math.floor((SAND.cx - 100) / 256) + dxn, Math.floor((SAND.cy - 100) / 256) + dyn]);
+  const withC = cells.reduce((a, [i, j]) => a + plants(C.buildNode(0, i, j)), 0);
+  const kA0 = C.tk(14, tx, ty), keep = tileA.cov; tileA.cov = null; C.addVec(14, tx, ty, tileA);
+  const without = cells.reduce((a, [i, j]) => a + plants(C.buildNode(0, i, j)), 0);
+  tileA.cov = keep; C.addVec(14, tx, ty, tileA);
+  log('  plants inside the sand polygon: with cover', withC, 'without', without);
+  check(without > 20, 'control: the same area has plants without ground cover');
+  check(withC === 0, 'no plants on sand');
+  const nsd = C.buildNode(0, Math.floor((SAND.cx + 200) / 256), Math.floor((SAND.cy + 200) / 256)), cs = nsd.col;
+  let sandy = 0; for (let v = 0; v < cs.length / 4; v++) if (cs[v * 4] > 190 && cs[v * 4 + 1] > 170 && cs[v * 4 + 2] < 170) sandy++;
+  check(sandy > 200, 'terrain colour turns sandy inside the polygon');
+}
 C.dropVec(kA); C.dropVec(kB); C.addVec(14, tx, ty, tileA);   // tile B unknown again, tile A's lines start cold
 const L = [...C.LIVE.lines.values()].find(l => l.br), dl = C.dense(L);
 C.hAt(L, dl, dl.n - 1);

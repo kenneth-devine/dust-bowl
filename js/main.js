@@ -1159,7 +1159,7 @@ function refreshCarRoads(wx, wy) {
 // Off-road keeps most of its forward grip, so hills can be climbed, but slides sideways more easily.
 const SURF = [ // grip, sideways share, rolling resistance, name
   { mu: 1.02, lat: 0.95, rr: 0.012, n: 'asphalt' }, { mu: 0.86, lat: 0.8, rr: 0.03, n: 'dirt' }, { mu: 0.74, lat: 0.76, rr: 0.06, n: 'sand' },
-  { mu: 0.56, lat: 0.8, rr: 0.04, n: 'snow' }, { mu: 0.86, lat: 0.8, rr: 0.035, n: 'grass' }];
+  { mu: 0.56, lat: 0.8, rr: 0.04, n: 'snow' }, { mu: 0.86, lat: 0.8, rr: 0.035, n: 'grass' }, { mu: 0.6, lat: 0.7, rr: 0.085, n: 'mud' }];
 const BOOST = 2.3;  // power mode: engine torque multiplier
 const GEARS = [-3.4, 3.3, 2.15, 1.5, 1.12, 0.86, 0.69], FINAL = 3.7;
 const _v1 = new THREE.Vector3(), _v2 = new THREE.Vector3(), _v3 = new THREE.Vector3(), _v4 = new THREE.Vector3(), _v5 = new THREE.Vector3(), _m3 = new THREE.Matrix3(), _q = new THREE.Quaternion();
@@ -3101,7 +3101,7 @@ function frame(now) {
       const p = _v3.copy(w.local).applyQuaternion(v.q).add(v.pos);
       const surf = v === truck ? (w.surf) : 1;
       if (surf !== 0 && sp > 4 && Math.random() < 0.35 + sp * 0.01) {
-        const c = surf === 2 ? [0.62, 0.48, 0.32] : surf === 3 ? [0.85, 0.87, 0.9] : surf === 4 ? [0.38, 0.33, 0.25] : [0.5, 0.42, 0.32];
+        const c = surf === 2 ? [0.62, 0.48, 0.32] : surf === 3 ? [0.85, 0.87, 0.9] : surf === 4 ? [0.38, 0.33, 0.25] : surf === 5 ? [0.27, 0.23, 0.18] : [0.5, 0.42, 0.32];
         particles.emit(p.x, p.y - 0.3, p.z, -v.v.x * 0.15 + (Math.random() - 0.5), 0.6 + Math.random(), -v.v.z * 0.15 + (Math.random() - 0.5), 1.6 + Math.random() * 1.6, 0.8, 3.5 + sp * 0.06, c[0], c[1], c[2], 0.32 + Math.min(0.3, sp * 0.008));
       } else if (surf === 0 && slip > 4 && Math.random() < 0.5) {
         particles.emit(p.x, p.y - 0.3, p.z, -v.v.x * 0.1, 0.5, -v.v.z * 0.1, 1.4, 0.6, 3.2, 0.7, 0.7, 0.72, 0.28);

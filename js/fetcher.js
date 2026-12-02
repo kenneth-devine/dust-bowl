@@ -13,6 +13,8 @@
               tile border, -1 otherwise }
      bld:  Float64Array  [cx, cy, w, d, yaw, height(0 = unknown)] per building
      fuel: Float64Array  [x, y] per fuel station
+     cov:  { n, cls:Uint8Array (ground type, see coverClass), fo:Uint32Array(n+1) ring range per
+             polygon, ro:Uint32Array ring point ranges, xy:Float64Array }  z14 only, even-odd fill
    ===================================================================== */
 importScripts('core.js');
 const C = self.WorldCore;
@@ -333,7 +335,39 @@ async function vecTile(z, x, y) {
     }
   }
   out.fuel = Float64Array.from(F);
+
+  /* ground cover polygons (OpenMapTiles `landcover`). z14 only: a node never mixes zooms. */
+  const cc = [], fo = [0], ro = [0], cxy = [];
+  const CL = layers.landcover;
+  if (CL && z === 14) {
+    const sc = 4096 / CL.extent;
+    for (const f of features(CL)) {
+      if (f.type !== 3) continue;
+      const c = coverClass(f.props); if (!c) continue;
+      let nr = 0;
+      for (const ring of parts(f.geom)) {
+        if (ring.length < 8) continue;
+        for (let i = 0; i < ring.length; i += 2) { const w = toWorld(X0 + ring[i] * sc, Y0 + ring[i + 1] * sc); cxy.push(w[0], w[1]); }
+        ro.push(cxy.length / 2); nr++;
+      }
+      if (nr) { cc.push(c); fo.push(ro.length - 1); }
+    }
+  }
+  out.cov = { n: cc.length, cls: Uint8Array.from(cc), fo: Uint32Array.from(fo), ro: Uint32Array.from(ro), xy: Float64Array.from(cxy) };
   return out;
+}
+
+/* landcover class -> game ground type (the numbers match COV_* in core.js; later = wins on overlap) */
+function coverClass(p) {
+  const c = String(p.class || ''), s = String(p.subclass || '');
+  if (c === 'sand') return 7;
+  if (c === 'ice') return 8;
+  if (c === 'rock') return 6;
+  if (c === 'wetland') return 5;
+  if (c === 'wood') return 4;
+  if (c === 'farmland') return 2;
+  if (c === 'grass') return (s === 'heath' || s === 'scrub' || s === 'shrubbery' || s === 'bushes') ? 3 : 1;
+  return 0;
 }
 
 
@@ -474,7 +508,7 @@ self.onmessage = async (e) => {
   } else if (m.type === 'vec') {
     waiting.push({ key: m.key, pri: m.pri, run: async () => {
       let data = null; try { data = await vecTile(m.z, m.x, m.y); } catch (err) { console.error('vec', m.z, m.x, m.y, err); }
-      const tr = data ? [data.roads.cls.buffer, data.roads.br.buffer, data.roads.off.buffer, data.roads.xy.buffer, data.roads.cs.buffer, data.roads.ce.buffer, data.bld.buffer, data.fuel.buffer] : [];
+      const tr = data ? [data.roads.cls.buffer, data.roads.br.buffer, data.roads.off.buffer, data.roads.xy.buffer, data.roads.cs.buffer, data.roads.ce.buffer, data.bld.buffer, data.fuel.buffer, data.cov.cls.buffer, data.cov.fo.buffer, data.cov.ro.buffer, data.cov.xy.buffer] : [];
       self.postMessage({ type: 'vec', key: m.key, z: m.z, x: m.x, y: m.y, data }, tr);
     } });
     pump();

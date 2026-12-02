@@ -1,6 +1,7 @@
 # Next: live ground cover and real water
 
-Status: planned, not started (Dec 2026). Do Part A first and show screenshots before Part B.
+Status (Dec 2026): **Part A is done** (OSM ground cover, see "Part A result" below). Part B is not started.
+Show the Part A screenshots to the owner before starting Part B.
 
 ## Why
 
@@ -17,7 +18,36 @@ The OpenMapTiles vector tiles we already download (OpenFreeMap, z14/z13) carry `
 `transportation`, `transportation_name`, `building` and `poi`; the atlas (`mapVec()`) already
 reads `water`/`waterway` for drawing. No new downloads are needed.
 
-## Part A: ground cover (est. 1 to 1.5 h)
+## Part A result (done)
+
+What was built, and where it differs from the plan below:
+
+- `js/fetcher.js` `vecTile()` reads `landcover` (z14 only) into `out.cov` (`coverClass()` maps class/subclass).
+  The class enum differs from the plan, to match what the tiles really contain:
+  `1 grass, 2 farmland, 3 scrub (grass/heath, scrub), 4 wood, 5 wetland, 6 rock, 7 sand, 8 ice`.
+  A higher number wins where polygons overlap. `landuse` has no ground type, so it is not read.
+- `js/core.js`: `C.addVec()` keeps `cov` plus a bounding box per polygon. `coverGrid()` fills a half-cell
+  grid (`2 * RESN + 1` samples a side) per node, levels 0..2 only, with an even-odd scanline fill. Polygons are
+  sorted by (class, tile key, index), so every core gives the same grid. No change to `C.liveNeeds()`: levels 0..2
+  already need the z14 tiles (+40 m) for buildings, which also covers the grid.
+  `coverAt(x, y)` gives the same answer for one point (physics, one-point cache).
+- Use: `coverVeg()` changes plant density (none on sand/ice, rocks only on rock, more trees in wood, scrub, thin
+  in grass, almost none on farmland, swamp snags in wetland); vertex colours blend 3 x 3 around each vertex
+  (sand, rock, wetland, ice, farmland patches, darker wood); `C.surfaceAt()` returns sand/dirt/snow/grass, and a
+  new `mud` surface (`SURF[5]` in `js/main.js`) for wetland.
+- Tests: synthetic sand polygon with a hole in `test_core.js` (point lookup, surface, no plants, sandy colour).
+- Checked by screenshot: White Sands, Great Sand Dunes, Oregon Dunes (sand, no plants; forest stops at the sand).
+
+Known gaps:
+
+- **Bonneville salt flats are not in OSM landcover.** Real z13/z14 tiles there carry no polygon for them, so the
+  flats still get sagebrush. Fixing it needs a small hand-placed list of baked "salt" polygons (and a fast, hard
+  `SURF` entry); the live data cannot do it. The same is probably true for Black Rock and other playas.
+- Far levels (3+) have no cover: no plants there, and colours stay climate-only. z13 tiles are not mixed in.
+- Plants snap to the nearest half-cell sample, so a plant can sit up to ~1.6 m inside a polygon edge.
+- Keys: trees to the water are real `wood` polygons. The islands-too-narrow-for-the-DEM problem is Part B (shoreline).
+
+## Part A: ground cover, original plan (est. 1 to 1.5 h)
 
 1. **Fetcher** (`js/fetcher.js`, `vecTile()`): read `landcover` (class + subclass) and the useful
    bits of `landuse`/`park` if needed. Map to a small class enum, e.g.
