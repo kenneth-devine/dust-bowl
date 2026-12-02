@@ -187,8 +187,10 @@ body.invopen #hud{visibility:hidden}
 .it.ic .nm{background:linear-gradient(rgba(0,0,0,.72),rgba(0,0,0,0));padding-bottom:6px}
 .ghost.out .it{box-shadow:inset 0 0 0 2px #e05a4a}
 .ghost.out::after{content:'Drop';position:absolute;left:50%;top:100%;transform:translateX(-50%);margin-top:4px;font-size:12px;background:#e05a4a;color:#fff;padding:1px 6px;border-radius:3px}
-#xhair{position:absolute;left:50%;top:50%;width:4px;height:4px;margin:-2px 0 0 -2px;border-radius:50%;background:#fff;box-shadow:0 0 0 1px rgba(0,0,0,.55);opacity:.8;pointer-events:none;transition:transform .12s}
-#xhair.on{transform:scale(1.6);background:#e8a33a;opacity:1}
+#xhair{position:absolute;left:50%;top:50%;width:4px;height:4px;margin:-2px 0 0 -2px;border-radius:50%;background:#fff;box-shadow:0 0 0 1px rgba(0,0,0,.55);opacity:.8;pointer-events:none;}
+#xhair::after{content:'';position:absolute;left:50%;top:50%;width:16px;height:16px;margin:-8px 0 0 -8px;box-sizing:border-box;border:1.5px solid #fff;border-radius:50%;box-shadow:0 0 0 1px rgba(0,0,0,.35),inset 0 0 0 1px rgba(0,0,0,.35);opacity:0;transform:scale(.6);transition:opacity .12s,transform .12s}
+#xhair.on{opacity:1}
+#xhair.on::after{opacity:.95;transform:scale(1)}
 #prompt small{display:block;font-size:12px;color:var(--dim);margin-top:2px}
 #hot .hb img{position:absolute;right:2px;bottom:2px;height:30px;max-width:40px;object-fit:contain;opacity:.9;pointer-events:none}
 .ivhl{position:fixed;pointer-events:none;z-index:39;border-radius:3px}
@@ -331,13 +333,13 @@ body.invopen #hud{visibility:hidden}
         <kbd>Space</kbd><span>Handbrake, for drifts</span>
         <kbd>H</kbd><span>Parking brake on / off (holds the truck on slopes when you get out; throttle releases it)</span>
         <kbd>Q</kbd><span>Power mode: much more torque, for straights and steep climbs</span>
-        <kbd>X</kbd><span>Get out and explore on foot (Shift runs, Space jumps, right-click uses, L flashlight); walk into buildings through their doors; X again by the truck to get in</span>
+        <kbd>X</kbd><span>Get out and explore on foot (Shift runs, Space jumps, right-click uses, L flashlight); walk into buildings through their doors. To get back in: open the driver's door (right-click it) and press X next to it</span>
         <kbd>Z</kbd><span>Fly (noclip): mouse wheel sets the speed, Space up, Ctrl down, Z again to land</span>
         <kbd>Right-click</kbd><span>On foot, hold it on what you look at (the dot in the middle): search crates, barrels and wrecks, pick things up, work pumps, collect water. With an item in hand: eat, drink or use it; jerry can: fill it at a pump, siphon a wreck, or pour it into the truck's tank; wrench: repair the truck with scrap from your backpack</span>
-        <kbd>E</kbd><span>Inventory: backpack and hotbar; in the cab also the glovebox, passenger seat and gun rack; next to the truck the bed and racks. Drag an item out of the panels to drop it</span>
+        <kbd>E</kbd><span>Inventory: backpack and hotbar; in the cab, or at an open door, also the glovebox, passenger seat and gun rack; at the open tailgate the bed and racks. Drag an item out of the panels to drop it</span>
         <kbd>1-5</kbd><span>Take a hotbar item in hand (again: put it away)</span>
         <kbd>R</kbd><span>Put the truck back on its wheels</span>
-        <kbd>C</kbd><span>Camera: chase, far, cab, hood, roadside</span>
+        <kbd>C</kbd><span>Camera: first person, hood, chase. The mouse looks around (click the screen to capture it; Esc frees it); in first person, right-click a door to open or close it</span>
         <kbd>I</kbd><span>Washer and wipers (they run by themselves in rain)</span>
         <kbd>L</kbd><span>Headlights (on foot: flashlight)</span>
         <kbd>N</kbd><span>Radio (tapes add stations)</span>

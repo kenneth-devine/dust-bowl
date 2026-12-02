@@ -10,7 +10,7 @@
    Static parts are merged into one mesh per (module, material). Modules can be
    switched on and off (setParts) and the paint changed (setPaint) at runtime,
    which is the hook for customisation later. Moving parts (wheels, steering
-   wheel, needles, wipers, compass card, charm, antenna, inventory items) are
+   wheel, needles, wipers, compass card, charm, antenna, doors, tailgate, inventory items) are
    separate meshes driven by update().
 
    Every mesh is on layer L_TRUCK; opaque ones also on L_MASK. main.js draws the
@@ -395,14 +395,17 @@ export function buildTruck({ patch, paint = PAINTS[0], units = 'mph' }) {
   add('body', 'paint', rbox(1.3, 0.035, 0.62, 0.012), M(1.7, 0.412, 0, 0, 0, -0.027));                               // hood bulge
   for (const s of S2) {
     // cab + bed side skin with the rear arch
-    add('body', 'paint', profile([[0.95, -0.33], [-1.45 + 0.56 * Math.cos(ra), -0.33], [-1.45, -0.41, 0.56, ra, Math.PI - ra, false], [-2.58, -0.33], [-2.58, 0.4], [-0.8, 0.4], [-0.78, 0.43], [0.95, 0.43]], s > 0 ? 0.88 : -0.93, s > 0 ? 0.93 : -0.88));
+    const DOOR = s > 0 ? 'doorR' : 'doorL', z0 = s > 0 ? 0.88 : -0.93, z1 = s > 0 ? 0.93 : -0.88;
+    add('body', 'paint', profile([[0.95, -0.33], [0.895, -0.33], [0.895, 0.43], [0.95, 0.43]], z0, z1));
+    add(DOOR, 'paint', profile([[0.885, -0.33], [-0.695, -0.33], [-0.695, 0.43], [0.885, 0.43]], z0, z1));
+    add('body', 'paint', profile([[-0.705, -0.33], [-1.45 + 0.56 * Math.cos(ra), -0.33], [-1.45, -0.41, 0.56, ra, Math.PI - ra, false], [-2.58, -0.33], [-2.58, 0.4], [-0.8, 0.4], [-0.78, 0.43], [-0.705, 0.43]], z0, z1));
     add('body', 'rubber', flare(1.55, -0.41, 0.555, 0.655, s > 0 ? 0.88 : -1.0, s > 0 ? 1.0 : -0.88));
     add('body', 'rubber', flare(-1.45, -0.41, 0.555, 0.655, s > 0 ? 0.9 : -1.0, s > 0 ? 1.0 : -0.9));
     for (const [x, y, h] of [[0.89, 0.06, 0.74], [-0.7, 0.06, 0.74], [-0.8, 0.04, 0.72]]) add('body', 'black', box(0.012, h, 0.006), M(x, y, s * 0.933));   // door and bed seams
-    add('body', 'black', box(1.58, 0.012, 0.006), M(0.095, -0.3, s * 0.933));
-    add('body', 'bare', rbox(0.11, 0.025, 0.025, 0.008), M(-0.56, 0.3, s * 0.94));                                  // door handle
+    add(DOOR, 'black', box(1.58, 0.012, 0.006), M(0.095, -0.3, s * 0.933));
+    add(DOOR, 'bare', rbox(0.11, 0.025, 0.025, 0.008), M(-0.56, 0.3, s * 0.94));                                  // door handle
     for (const y of [0.25, -0.1]) add('body', 'frame', box(0.06, 0.07, 0.015), M(0.86, y, s * 0.937));             // hinges
-    add('body', 'black', box(1.6, 0.02, 0.03), M(0.09, 0.435, s * 0.915));                                           // window seal
+    add(DOOR, 'black', box(1.6, 0.02, 0.03), M(0.09, 0.435, s * 0.915));                                           // window seal
     add('body', 'paint', beam(V(0.9, 0.43, s * 0.86), V(0.585, 0.995, s * 0.79), 0.06, 0.06));                      // A pillar
     add('body', 'paint', beam(V(-0.735, 0.43, s * 0.865), V(-0.725, 0.995, s * 0.8), 0.06, 0.11, V(1, 0, 0)));     // rear pillar
     add('body', 'black', box(0.03, 0.4, 0.3), M(-2.0, -0.6, s * 0.84));                                              // mud flap
@@ -439,15 +442,15 @@ export function buildTruck({ patch, paint = PAINTS[0], units = 'mph' }) {
   add('glass', 'glassWS', quad(V(0.895, 0.445, -0.835), V(0.895, 0.445, 0.835), V(0.585, 0.985, 0.77), V(0.585, 0.985, -0.77)));
   for (const s of S2) {
     const a = V(0.86, 0.445, s * 0.875), b = V(-0.7, 0.445, s * 0.875), c = V(-0.7, 0.985, s * 0.805), d = V(0.6, 0.985, s * 0.805);
-    add('glass', 'glass', s > 0 ? quad(a, b, c, d) : quad(b, a, d, c));
+    add(s > 0 ? 'doorR' : 'doorL', 'glass', s > 0 ? quad(a, b, c, d) : quad(b, a, d, c));
   }
   add('glass', 'glass', quad(V(-0.742, 0.52, 0.62), V(-0.742, 0.52, -0.62), V(-0.742, 0.94, -0.62), V(-0.742, 0.94, 0.62)));
   // bed: floor, front wall, tailgate, plate, rear bumper, hitch
   add('body', 'steel', box(1.76, 0.04, 1.76), M(-1.69, 0.0, 0));
   for (let i = 0; i < 6; i++) add('body', 'steel', box(1.74, 0.015, 0.05), M(-1.69, 0.025, -0.75 + i * 0.3));
   add('body', 'paint', box(0.04, 0.42, 1.76), M(-0.8, 0.19, 0));
-  add('body', 'paint', box(0.04, 0.68, 1.76), M(-2.56, 0.06, 0));
-  add('body', 'plate', new THREE.PlaneGeometry(0.3, 0.15).rotateY(-Math.PI / 2), M(-2.583, -0.05, 0));
+  add('tailgate', 'paint', box(0.04, 0.68, 1.76), M(-2.56, 0.06, 0));
+  add('tailgate', 'plate', new THREE.PlaneGeometry(0.3, 0.15).rotateY(-Math.PI / 2), M(-2.583, -0.05, 0));
   add('body', 'steel', box(0.18, 0.2, 1.84), M(-2.66, -0.36, 0));
   add('body', 'frame', box(0.25, 0.06, 0.06), M(-2.78, -0.4, 0)); add('body', 'bare', new THREE.SphereGeometry(0.03, 10, 8), M(-2.86, -0.35, 0));
   // front bumper and winch
@@ -546,12 +549,12 @@ export function buildTruck({ patch, paint = PAINTS[0], units = 'mph' }) {
   add('interior', 'floor', box(0.36, 0.03, 1.7), M(0.8, -0.1, 0, 0, 0, 0.75));
   // doors
   for (const s of S2) {
-    add('interior', 'trim', box(1.56, 0.62, 0.03), M(0.09, 0.11, s * 0.855));
-    add('interior', 'dash', box(0.6, 0.15, 0.02), M(0.25, -0.06, s * 0.838));
-    add('interior', 'dash', rbox(0.3, 0.05, 0.07, 0.015), M(-0.3, 0.18, s * 0.825));
-    add('interior', 'bare', cylZ(0.016, 0.02, 10), M(-0.05, 0.28, s * 0.835)); add('interior', 'bare', box(0.08, 0.012, 0.012), M(-0.01, 0.28, s * 0.825));
-    add('interior', 'bare', box(0.12, 0.025, 0.02), M(0.3, 0.3, s * 0.835));
-    add('interior', 'paintIn', box(1.58, 0.02, 0.07), M(0.09, 0.432, s * 0.86));
+    add(s > 0 ? 'doorR' : 'doorL', 'trim', box(1.56, 0.62, 0.03), M(0.09, 0.11, s * 0.855));
+    add(s > 0 ? 'doorR' : 'doorL', 'dash', box(0.6, 0.15, 0.02), M(0.25, -0.06, s * 0.838));
+    add(s > 0 ? 'doorR' : 'doorL', 'dash', rbox(0.3, 0.05, 0.07, 0.015), M(-0.3, 0.18, s * 0.825));
+    add(s > 0 ? 'doorR' : 'doorL', 'bare', cylZ(0.016, 0.02, 10), M(-0.05, 0.28, s * 0.835)); add(s > 0 ? 'doorR' : 'doorL', 'bare', box(0.08, 0.012, 0.012), M(-0.01, 0.28, s * 0.825));
+    add(s > 0 ? 'doorR' : 'doorL', 'bare', box(0.12, 0.025, 0.02), M(0.3, 0.3, s * 0.835));
+    add(s > 0 ? 'doorR' : 'doorL', 'paintIn', box(1.58, 0.02, 0.07), M(0.09, 0.432, s * 0.86));
   }
   // headliner, dome light, torn flap, grab handle
   add('interior', 'fabric', box(1.4, 0.012, 1.6), M(-0.09, 0.993, 0));
@@ -605,6 +608,15 @@ export function buildTruck({ patch, paint = PAINTS[0], units = 'mph' }) {
 
   /* ===== moving parts ===== */
   const P = {};
+  // doors swing on their front hinges, the tailgate drops on its bottom edge. Geometry stays in truck coordinates
+  // (the paint shader reads them): pivot at the hinge, the part offset back by the hinge.
+  const HINGES = { doorL: [V(0.89, 0, -0.93), 'y', -1.15], doorR: [V(0.89, 0, 0.93), 'y', 1.15], tailgate: [V(-2.56, -0.28, 0), 'z', 1.52] };
+  P.hinges = {};
+  for (const [k, [p, axis, open]] of Object.entries(HINGES)) {
+    const grp = modules[k], pv = new THREE.Group(); pv.name = k + 'Hinge';
+    group.remove(grp); pv.position.copy(p); grp.position.copy(p).negate(); pv.add(grp); group.add(pv);
+    P.hinges[k] = { pv, axis, open, a: 0, target: 0 };
+  }
   const mesh = (geo, mat, parent = group, m) => { const o = new THREE.Mesh(geo, MAT[mat]); if (m) o.applyMatrix4(m); parent.add(o); return o; };
   // wheels: axis along z, outer face +z on the right
   const wheels = [];
@@ -698,6 +710,10 @@ export function buildTruck({ patch, paint = PAINTS[0], units = 'mph' }) {
       MAT.paint.userData.u.uBase.value.set(p.base); MAT.paint.userData.u.uAccent.value.set(p.accent); MAT.paint.userData.u.uScheme.value = p.scheme; MAT.paint.userData.u.uWear.value = p.wear;
       MAT.paintIn.userData.u.uBase.value.set(p.base); MAT.paintIn.userData.u.uWear.value = p.wear * 0.6;
     },
+    /* doors and tailgate: k = 'doorL' (driver), 'doorR', 'tailgate'. open() eases there in update(). */
+    setDoor(k, open) { P.hinges[k].target = open ? 1 : 0; },
+    doorOpen(k) { return P.hinges[k].target > 0.5; },
+    doorAmount(k) { return P.hinges[k].a; },
     setParts(o) { for (const k in o) if (modules[k]) modules[k].visible = !!o[k]; },
     setUnits(u) { if (u === ST.units) return; ST.units = u; drawGauges(gauges.g, u); gauges.tex.needsUpdate = true; },
     redrawGauges() { drawGauges(gauges.g, ST.units); gauges.tex.needsUpdate = true; },
@@ -706,6 +722,11 @@ export function buildTruck({ patch, paint = PAINTS[0], units = 'mph' }) {
             radioOn, station, stationName, lights, boost, heading (rad, 0 = north, clockwise), night (0..1), rain, dust, offroad, surf, odo (m) } */
     update(dt, s) {
       if (dt <= 0) return;
+      for (const h of Object.values(P.hinges)) {
+        if (h.a === h.target) continue;
+        h.a = h.target > h.a ? Math.min(h.target, h.a + dt / 0.45) : Math.max(h.target, h.a - dt / 0.4);
+        const e = h.a * h.a * (3 - 2 * h.a); h.pv.rotation[h.axis] = h.open * e;
+      }
       const v = s.v;
       // acceleration in the truck frame (with gravity): drives the head, the charm and the antenna
       qi.copy(v.q).invert();

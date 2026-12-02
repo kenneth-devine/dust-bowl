@@ -1326,7 +1326,7 @@ function rebase(nx, ny) {
   for (const v of vehicles) { v.pos.x -= dx; v.pos.z += dy; }
   FOOT.pos.x -= dx; FOOT.pos.z += dy;
   camPos.x -= dx; camPos.z += dy; camera.position.x -= dx; camera.position.z += dy;
-  cine.x -= dx; cine.z += dy;
+
   particles.shift(dx, dy); streaks.shift(dx, dy);
   U.uOrg.value.set(((O.x % 8192) + 8192) % 8192, -(((O.y % 8192) + 8192) % 8192));
 }
@@ -1385,7 +1385,7 @@ const SURF = [ // grip, sideways share, rolling resistance, name
   { mu: 0.97, lat: 0.86, rr: 0.013, n: 'salt' }, { mu: 0.92, lat: 0.84, rr: 0.016, n: 'playa' }];   // salt flats and dry lakes: fast, hard, slide a bit
 const BOOST = 2.3;  // power mode: engine torque multiplier
 const GEARS = [-3.4, 3.3, 2.15, 1.5, 1.12, 0.86, 0.69], FINAL = 3.7;
-const _v1 = new THREE.Vector3(), _v2 = new THREE.Vector3(), _v3 = new THREE.Vector3(), _v4 = new THREE.Vector3(), _v5 = new THREE.Vector3(), _m3 = new THREE.Matrix3(), _q = new THREE.Quaternion();
+const _v1 = new THREE.Vector3(), _v2 = new THREE.Vector3(), _v3 = new THREE.Vector3(), _v4 = new THREE.Vector3(), _v5 = new THREE.Vector3(), _v6 = new THREE.Vector3(), _m3 = new THREE.Matrix3(), _q = new THREE.Quaternion();
 class Vehicle {
   constructor(o) {
     this.mass = o.mass || 1700;
@@ -1765,7 +1765,8 @@ const particles = (() => {
 /* ---------------- camera ---------------- */
 const camPos = new THREE.Vector3(), camLook = new THREE.Vector3();
 let camMode = 0, camYaw = 0, camPitch = 0, camDist = 7.5, lookIdle = 9, camInit = false;
-const cine = new THREE.Vector3(); let cineT = 0;
+const ENTER = { t: 1, from: new THREE.Vector3(), q: new THREE.Quaternion() }, _q3 = new THREE.Quaternion(), _q4 = new THREE.Quaternion();
+const CAMS = [2, 3, 0], CAM_NAME = { 2: 'First person', 3: 'Hood camera', 0: 'Chase camera' };
 const _eul = new THREE.Euler(), _q2 = new THREE.Quaternion();
 function updateCamera(dt, v) {
   flash.intensity = 0; handObj.visible = false;   // flashlight and the item in hand only on foot
@@ -1774,12 +1775,12 @@ function updateCamera(dt, v) {
   const flatF = _v1.set(v.fwd.x, 0, v.fwd.z).normalize();
   if (speed > 3) { const vd = _v2.set(v.v.x, 0, v.v.z).normalize(); flatF.lerp(vd, clamp((speed - 3) / 12, 0, 0.6)).normalize(); }
   lookIdle += dt;
-  if (lookIdle > 2.5) { camYaw = damp(camYaw, 0, 1.6, dt); camPitch = damp(camPitch, 0, 1.6, dt); }
+  if (lookIdle > 2.5 && speed > 3) {   // the view eases back to the road only while driving camYaw = damp(camYaw, 0, 1.6, dt); camPitch = damp(camPitch, 0, 1.6, dt); }
   let target = _v3, look = _v4;
   const fast = clamp((speed - 10) / 50, 0, 1);   // 0 below ~22 mph, 1 at ~135 mph
-  if (camMode === 0 || camMode === 1) {
+  if (camMode === 0) {
     // pull back and sit a little lower as speed builds: the road rushes under the camera
-    const d = (camMode === 0 ? camDist : camDist * 1.9) * (1 + fast * 0.22), h = (camMode === 0 ? 2.5 : 4.6) - fast * 0.45;
+    const d = camDist * (1 + fast * 0.22), h = 2.5 - fast * 0.45;
     const cy = Math.cos(camYaw), sy = Math.sin(camYaw);
     const bx = -(flatF.x * cy - flatF.z * sy), bz = -(flatF.z * cy + flatF.x * sy);
     target.set(v.pos.x + bx * d, v.pos.y + h + camPitch * d * 0.8, v.pos.z + bz * d);
@@ -1791,7 +1792,7 @@ function updateCamera(dt, v) {
     camLook.lerp(look, 1 - Math.exp(-14 * dt));
   } else if (camMode === 2 || camMode === 3) {
     // cab: the driver's eye on a spring (truckModel.state.head); hood: rigid, low on the bonnet.
-    // Drag to look around (wide in the cab, a little on the hood); it eases back after a few seconds.
+    // The mouse looks around (wide in the cab, a little on the hood); it eases back after a few seconds of driving.
     const cabM = camMode === 2, h = truckModel.state.head;
     if (cabM) _v5.copy(truckModel.eye).add(h); else _v5.copy(truckModel.hoodEye);
     camPos.copy(_v5.applyQuaternion(v.q).add(v.pos));
@@ -1799,24 +1800,18 @@ function updateCamera(dt, v) {
     _q2.setFromEuler(_eul.set(pitch, -Math.PI / 2 - yaw, cabM ? h.z * 0.6 : 0, 'YXZ'));
     camera.position.copy(camPos); camera.quaternion.copy(v.q).multiply(_q2);
     camLook.copy(camPos).add(_v4.set(0, 0, -10).applyQuaternion(camera.quaternion));
-  } else {
-    cineT -= dt;
-    const dd = cine.distanceTo(v.pos);
-    if (cineT <= 0 || dd > 170 || (dd > 50 && _v5.copy(cine).sub(v.pos).dot(v.v) < 0)) {
-      const ahead = Math.max(25, speed * 4.5);
-      const side = (Math.random() < 0.5 ? -1 : 1) * (9 + Math.random() * 18);
-      const rx = -flatF.z, rz = flatF.x;
-      cine.set(v.pos.x + flatF.x * ahead + rx * side, 0, v.pos.z + flatF.z * ahead + rz * side);
-      cine.y = ground(cine.x, cine.z).h + 1.4 + Math.random() * (Math.random() < 0.3 ? 25 : 5);
-      cineT = 14;
-    }
-    camPos.copy(cine);
-    camLook.lerp(_v5.copy(v.pos).setY(v.pos.y + 0.8), 1 - Math.exp(-8 * dt));
   }
-  if (camMode !== 2 && camMode !== 3) { camera.position.copy(camPos); camera.lookAt(camLook); }
+  if (camMode === 0) { camera.position.copy(camPos); camera.lookAt(camLook); }
+  // getting in: the view glides from where your eyes were (kept in truck coordinates) to the driver's seat
+  if (ENTER.t < 1) {
+    ENTER.t = Math.min(1, ENTER.t + dt / 0.85); const k = ENTER.t * ENTER.t * (3 - 2 * ENTER.t);
+    _v5.copy(ENTER.from).applyQuaternion(v.q).add(v.pos); camera.position.lerpVectors(_v5, camera.position, k);
+    _q3.copy(v.q).multiply(ENTER.q); camera.quaternion.slerpQuaternions(_q3, _q4.copy(camera.quaternion), k);
+    if (ENTER.t > 0.75 && truckModel.doorOpen('doorL')) truckModel.setDoor('doorL', false);
+  }
   // speed shake: fine, fast, stronger off-road (incommensurate sines, so it never loops visibly).
   // In the cab the head spring does most of this, so the shake is light there.
-  if (camMode < 4) {
+  {
     const off = v === truck && !GQ.road ? 2.2 : 1, t = U.uTime.value, k = camMode === 2 ? 0.25 : camMode === 3 ? 0.6 : 1;
     const a = (Math.pow(clamp((speed - 16) / 45, 0, 1), 1.6) * 0.045 * off + Math.min(0.12, (v.impact || 0) * 0.01)) * k;
     camera.translateX(a * (Math.sin(t * 31.7) * 0.6 + Math.sin(t * 17.3 + 1.7) * 0.4));
@@ -1825,10 +1820,10 @@ function updateCamera(dt, v) {
   }
   // field of view widens with speed (and a little more in power mode on the throttle)
   const kick = v.boost && v.ctl && v.ctl.thr > 0.5 ? 4 * clamp(speed / 30, 0, 1) : 0;
-  const fov = camMode === 4 ? 38 : camMode === 2 ? 64 + Math.pow(fast, 0.85) * 8 : (camMode === 3 ? 68 : 60) + Math.pow(fast, 0.85) * 22 + kick;
+  const fov = camMode === 2 ? 64 + Math.pow(fast, 0.85) * 8 : (camMode === 3 ? 68 : 60) + Math.pow(fast, 0.85) * 22 + kick;
   if (Math.abs(camera.fov - fov) > 0.05) { camera.fov = damp(camera.fov, fov, 2.5, dt); camera.updateProjectionMatrix(); }
-  postMat.uniforms.uSpeed.value = camMode === 4 ? 0 : clamp((speed - 24) / 40, 0, 1) * (camMode === 2 ? 0.5 : 0.9);
-  streaks.update(dt, v, camMode === 4 || camMode === 2 ? 0 : clamp((speed - 20) / 30, 0, 1));
+  postMat.uniforms.uSpeed.value = clamp((speed - 24) / 40, 0, 1) * (camMode === 2 ? 0.5 : 0.9);
+  streaks.update(dt, v, camMode === 2 ? 0 : clamp((speed - 20) / 30, 0, 1));
 }
 
 /* ---------------- on foot and fly (noclip) ----------------
@@ -1857,13 +1852,17 @@ function toggleFoot() {
     FOOT.pos.copy(truck.pos).addScaledVector(truck.right, -2.1);   // driver's side
     FOOT.pos.y = ground(FOOT.pos.x, FOOT.pos.z, truck.pos.y + 1).h;
     FOOT.v.set(0, 0, 0); FOOT.yaw = Math.atan2(-truck.fwd.z, truck.fwd.x); FOOT.pitch = 0;
-    toast('On foot. X: back in the truck · Shift: run · Space: jump · L: flashlight · Z: fly · click to look around', '', 5000);
+    truckModel.setDoor('doorL', true); ENTER.t = 1;
+    toast('On foot. X by the open driver\'s door: get in · right-click doors and the tailgate · Shift: run · Space: jump · L: flashlight · Z: fly', '', 5000);
     if (!truck.parked) toast('The handbrake is off: the truck may roll. H sets it', 'warn', 5000);
     lockPointer();
   } else {
     const d = Math.hypot(FOOT.pos.x - truck.pos.x, FOOT.pos.z - truck.pos.z);
-    if (d > 6 || FOOT.fly) { toast(FOOT.fly ? 'Land first (Z), then get in' : 'Walk back to the truck to get in'); return; }
-    FOOT.on = false; camInit = false; unlockPointer();
+    if (FOOT.fly) { toast('Land first (Z), then get in'); return; }
+    if (!nearPart('doorL')) { toast(d > 6 ? 'Walk back to the truck to get in' : truckModel.doorOpen('doorL') ? 'Stand at the open driver\'s door to get in' : 'Open the driver\'s door first (right-click it)'); return; }
+    truck.axes();
+    ENTER.from.copy(camera.position).sub(truck.pos).applyQuaternion(_q3.copy(truck.q).invert()); ENTER.q.copy(_q3).multiply(camera.quaternion); ENTER.t = 0;
+    FOOT.on = false; camInit = false; camMode = 2; camYaw = 0; camPitch = 0; lockPointer();
   }
 }
 function toggleFly() {
@@ -2036,11 +2035,15 @@ window.addEventListener('keyup', (e) => keys.delete(e.code));
 window.addEventListener('blur', () => keys.clear());
 let dragging = false, lastMX = 0, lastMY = 0;
 canvas.addEventListener('contextmenu', (e) => e.preventDefault());
-canvas.addEventListener('mousedown', (e) => { if (e.button === 2) keys.add('Mouse2'); dragging = true; lastMX = e.clientX; lastMY = e.clientY; audio.init(); if (FOOT.on && G.state === 'drive' && !G.paused) lockPointer(); });
+canvas.addEventListener('mousedown', (e) => { if (e.button === 2) keys.add('Mouse2'); dragging = true; lastMX = e.clientX; lastMY = e.clientY; audio.init(); if (G.state === 'drive' && !G.paused && !INVMODE && !(FOOT.on && FOOT.fly)) lockPointer(); });
 window.addEventListener('mouseup', (e) => { dragging = false; if (e.button === 2) keys.delete('Mouse2'); });
 window.addEventListener('mousemove', (e) => {
-  if (FOOT.on && document.pointerLockElement === canvas) {
-    FOOT.yaw -= e.movementX * 0.0024; FOOT.pitch = clamp(FOOT.pitch - e.movementY * 0.0024, -1.5, 1.5); return;
+  if (document.pointerLockElement === canvas) {
+    if (FOOT.on) { FOOT.yaw -= e.movementX * 0.0024; FOOT.pitch = clamp(FOOT.pitch - e.movementY * 0.0024, -1.5, 1.5); return; }
+    // in the truck: look around the cab (or orbit the chase camera)
+    camYaw -= e.movementX * 0.0032; camPitch = clamp(camPitch + e.movementY * 0.0026, -0.4, 1.2);
+    if (camMode !== 0) camYaw = clamp(camYaw, camMode === 2 ? -2.3 : -0.6, camMode === 2 ? 2.3 : 0.6);
+    lookIdle = 0; return;
   }
   if (!dragging) return;
   if (FOOT.on) { FOOT.yaw -= (e.clientX - lastMX) * 0.005; FOOT.pitch = clamp(FOOT.pitch - (e.clientY - lastMY) * 0.005, -1.5, 1.5); lastMX = e.clientX; lastMY = e.clientY; return; }
@@ -2430,7 +2433,17 @@ const INV_CAB = () => [INV.bags.glovebox, INV.bags.passenger, INV.bags.gunrack];
 const INV_EXT = () => [INV.bags.bed, INV.bags.side_left, INV.bags.side_right, INV.bags.roof, INV.bags.tools];
 const truckDist = () => FOOT.on ? Math.hypot(FOOT.pos.x - truck.pos.x, FOOT.pos.z - truck.pos.z) : 0;
 const atTruck = (d = 5) => truckDist() < d;
-const reach = () => atTruck() ? [...INV_PLAYER(), ...INV_CAB(), ...INV_EXT()] : INV_PLAYER();     // what your hands can get to right now
+/* the truck's storage: the cab through an open door (or from the seat), the bed and racks through the open tailgate */
+const PART_PT = { doorL: new THREE.Vector3(0.05, 0, -1.45), doorR: new THREE.Vector3(0.05, 0, 1.45), tailgate: new THREE.Vector3(-3.25, 0, 0) };
+const PART_NAME = { doorL: 'driver\'s door', doorR: 'passenger door', tailgate: 'tailgate' };
+function nearPart(k, d = 1.9) {
+  if (!FOOT.on || !truckModel.doorOpen(k)) return false;
+  const p = _v6.copy(PART_PT[k]).applyMatrix4(truckModel.group.matrixWorld);
+  return Math.hypot(FOOT.pos.x - p.x, FOOT.pos.z - p.z) < d && Math.abs(FOOT.pos.y - p.y) < 2.5;
+}
+const cabAccess = () => !FOOT.on || nearPart('doorL') || nearPart('doorR');
+const extAccess = () => nearPart('tailgate');
+const reach = () => [...INV_PLAYER(), ...(cabAccess() ? INV_CAB() : []), ...(extAccess() ? INV_EXT() : [])];     // what your hands can get to right now
 const itemsOf = (conts, id) => conts.flatMap((c) => I.listItems(c).filter((o) => o.id === id && o.found).map((inst) => ({ c, inst })));
 const handInst = () => { const f = INV.hot.hand != null ? I.findInst(INV_PLAYER(), INV.hot.hand) : null; return f ? f.inst : null; };
 function handHeavy() { const h = handInst(); if (!h) return false; const d = CAT.get(h.id); return !!d.heavyInHand && d.resource && h.res > d.resource.max * 0.5; }
@@ -2470,7 +2483,7 @@ function openInv(mode, grid) {
   INVMODE = mode; invUI.open(INV_PLAYER(), right, { hot: INV.hot, title, search: mode === 'loot' ? grid : null });
   $('prompt').classList.add('hide'); document.body.classList.add('invopen'); unlockPointer();
 }
-function closeInv() { invUI.close(); INVMODE = null; document.body.classList.remove('invopen'); invChanged(); if (FOOT.on && !FOOT.fly && G.state === 'drive' && !G.paused) lockPointer(); }
+function closeInv() { invUI.close(); INVMODE = null; document.body.classList.remove('invopen'); invChanged(); if (!(FOOT.on && FOOT.fly) && G.state === 'drive' && !G.paused) lockPointer(); }
 /* the grid of a world container (rolled from its id the first time; saved after that) */
 function lootGrid(spot) {
   let g = INV.loot.get(spot.id);
@@ -2500,7 +2513,7 @@ function dropItem(inst) {
 }
 function pickUp(dr) {
   const inst = dr.inst;
-  if (!INV_PLAYER().some((c) => I.insert(CAT, c, inst)) && !(atTruck() && [...INV_CAB(), ...INV_EXT()].some((c) => I.insert(CAT, c, inst)))) { toast('No room for the ' + itemName(inst)); invChanged(); return; }
+  if (!reach().some((c) => I.insert(CAT, c, inst))) { toast('No room for the ' + itemName(inst)); invChanged(); return; }
   INV.drops.splice(INV.drops.indexOf(dr), 1); toast('Picked up the ' + itemName(inst), '', 1600); invChanged();
 }
 /* ---- using things ----
@@ -2700,7 +2713,7 @@ function hashStr(s) { let h = 0; for (let i = 0; i < s.length; i++) h = (h * 31 
 
 /* ---- aiming: a ray from the eye along the view, out to arm's reach ---- */
 const REACH = 3.0;
-const AIM = { o: new THREE.Vector3(), d: new THREE.Vector3(), ray: new THREE.Ray(), inv: new THREE.Matrix4(), truckBox: null, it: null };
+const AIM = { o: new THREE.Vector3(), d: new THREE.Vector3(), ray: new THREE.Ray(), inv: new THREE.Matrix4(), it: null };
 function raySphere(cx, cy, cz, r) {   // distance along the view ray to a sphere (scene coordinates), Infinity on a miss
   const ox = AIM.o.x - cx, oy = AIM.o.y - cy, oz = AIM.o.z - cz, b = ox * AIM.d.x + oy * AIM.d.y + oz * AIM.d.z, c = ox * ox + oy * oy + oz * oz - r * r;
   if (c < 0) return 0;
@@ -2717,18 +2730,14 @@ function rayBoxW(wx, wy, h0, c, s, hx, hy, hz) {   // the same for a box in worl
   }
   return t0;
 }
-function truckLocalBox() {   // the truck body in its own frame (once): what you aim at to pour fuel or repair
-  const g = truckModel.group, b = new THREE.Box3(), tmp = new THREE.Box3(), inv = new THREE.Matrix4(), mm = new THREE.Matrix4();
-  g.updateMatrixWorld(true); inv.copy(g.matrixWorld).invert();
-  g.traverse((m) => {
-    if (!m.isMesh || !m.geometry || m.userData.item || (m.parent && m.parent.userData.item)) return;
-    if (!m.geometry.boundingBox) m.geometry.computeBoundingBox();
-    tmp.copy(m.geometry.boundingBox).applyMatrix4(mm.multiplyMatrices(inv, m.matrixWorld)); b.union(tmp);
-  });
-  // keep it to the body: a little in from the extremes (mirrors, light cones)
-  b.min.y = Math.max(b.min.y, -1); b.max.y = Math.min(b.max.y, 2.4); b.min.x = Math.max(b.min.x, -3.2); b.max.x = Math.min(b.max.x, 3.2); b.min.z = Math.max(b.min.z, -1.3); b.max.z = Math.min(b.max.z, 1.3);
-  return b;
+// the truck in its own frame (x forward, y up, z right; the driver sits at -z): body box, door and tailgate areas
+const TRUCK_BOX = new THREE.Box3(new THREE.Vector3(-2.75, -0.8, -0.97), new THREE.Vector3(2.75, 1.45, 0.97));
+function truckPart(p) {
+  if (Math.abs(p.z) > 0.9 && p.x > -0.72 && p.x < 0.9 && p.y > -0.4 && p.y < 1.0) return p.z < 0 ? 'doorL' : 'doorR';
+  if (p.x < -2.6 && p.y > -0.4 && p.y < 0.45) return 'tailgate';
+  return null;
 }
+function truckRay() { AIM.inv.copy(truckModel.group.matrixWorld).invert(); return AIM.ray.set(AIM.o, AIM.d).applyMatrix4(AIM.inv); }
 function aimTarget() {
   camera.getWorldPosition(AIM.o); camera.getWorldDirection(AIM.d);
   const wx = wxOf(FOOT.pos.x), wy = wyOf(FOOT.pos.z);
@@ -2747,19 +2756,31 @@ function aimTarget() {
     hit(raySphere(q.x - O.x, q.h + sz[1] / 2, -(q.y - O.y), Math.max(0.25, Math.max(...sz) * 0.6)), { kind: 'drop', drop: q });
   }
   if (atTruck(7)) {
-    AIM.truckBox = AIM.truckBox || truckLocalBox();
-    AIM.inv.copy(truckModel.group.matrixWorld).invert();
-    AIM.ray.set(AIM.o, AIM.d).applyMatrix4(AIM.inv);
-    const p = AIM.ray.intersectBox(AIM.truckBox, _v1);
-    if (p) hit(AIM.ray.origin.distanceTo(p), { kind: 'truck' });
+    const ray = truckRay(), p = ray.intersectBox(TRUCK_BOX, _v1);
+    if (p) hit(ray.origin.distanceTo(p), { kind: 'truck', part: truckPart(p) });
   }
   return best;
 }
 
 /* what right-click does right now: { key, label (hold to do), note (shown, nothing to do), need (s), info, run } */
 let waterProbe = null;
+/* doors and the tailgate: right-click opens or closes them; E at an open one opens that storage, X at the driver's gets in */
+function partAction(k, inside) {
+  const open = truckModel.doorOpen(k);
+  const info = !open || inside ? '' : k === 'tailgate' ? 'E: bed and racks' : k === 'doorL' ? 'E: cab storage · X: get in' : 'E: cab storage';
+  return { key: k + (open ? 'c' : 'o'), part: k, label: (open ? 'Close the ' : 'Open the ') + PART_NAME[k], info, need: 0.06, run: () => truckModel.setDoor(k, !open) };
+}
+function cabInteraction() {   // in the driver's seat (first person): look at a door to open or close it; nothing else
+  if (camMode !== 2 || ENTER.t < 1) return null;
+  camera.getWorldPosition(AIM.o); camera.getWorldDirection(AIM.d);
+  const r = truckRay(); if (Math.abs(r.direction.z) < 0.2) return null;
+  const t = ((r.direction.z > 0 ? 0.86 : -0.86) - r.origin.z) / r.direction.z, p = _v1.copy(r.direction).multiplyScalar(t).add(r.origin);
+  if (t < 0 || t > 1.6 || p.x < -0.7 || p.x > 0.89 || p.y < -0.25 || p.y > 0.95) return null;
+  return partAction(p.z < 0 ? 'doorL' : 'doorR', true);
+}
 function findInteraction() {
-  if (!FOOT.on || FOOT.fly) return null;   // from the cab: nothing (no looting, no refuelling)
+  if (FOOT.on && FOOT.fly) return null;
+  if (!FOOT.on) return cabInteraction();   // from the cab: only its doors (no looting, no refuelling)
   const h = handInst(), hd = h ? CAT.get(h.id) : null, use = hd && hd.use ? hd.use.action : null;
   const T = aimTarget();
   if (T && T.kind === 'drop') return { key: 'd' + T.drop.inst.uid, label: 'Pick up the ' + itemName(T.drop.inst), need: 0.25, run: () => pickUp(T.drop) };
@@ -2780,6 +2801,7 @@ function findInteraction() {
     return { key: s.id + 'o', label: (g ? 'Open the ' : 'Search the ') + LOOT_LABEL[k], need: 0.3, run: () => openLoot(s) };
   }
   if (T && T.kind === 'truck') {
+    if (T.part) return partAction(T.part, false);   // doors and tailgate; tools work on the rest of the body
     if (use === 'pour') {
       const it = { key: 'tank', showFuel: true, info: 'Tank ' + Math.round(G.fuel) + ' / ' + G.tank + ' L · can ' + Math.round(h.res) + ' L' };
       if (h.res < 0.1) it.note = 'The jerry can is empty';
@@ -2794,7 +2816,7 @@ function findInteraction() {
       else Object.assign(it, { label: use === 'patch' ? 'Patch it with duct tape (+10)' : 'Repair: bolt on a piece of scrap (+20)', need: use === 'patch' ? 2 : 3, run: () => repairTruck(h) });
       return it;
     }
-    return atTruck(4.5) ? { key: 'truck', note: 'X: get in' } : null;
+    return null;
   }
   // nothing in reach: water at your feet (lakes, ponds, rivers and streams, not the sea), then the item in your hand.
   // The water probe runs while standing still and is kept until you move 1 m.
@@ -2864,20 +2886,21 @@ function interaction(dt) {
   const it = !INVMODE ? findInteraction() : null;
   AIM.it = it;
   const pr = $('prompt'), xh = $('xhair');
-  xh.classList.toggle('hide', !FOOT.on || FOOT.fly || !!INVMODE);
-  xh.classList.toggle('on', !!(it && it.label));
+  xh.classList.toggle('hide', !!INVMODE || (FOOT.on ? FOOT.fly : camMode !== 2 || ENTER.t < 1));
+  xh.classList.toggle('on', !!(it && it.label));   // a ring around the dot: right-click does something here
   if (!it || (!it.label && !it.note)) { pr.classList.add('hide'); G.interactT = 0; G.interact = null; return; }
   pr.classList.remove('hide');
   $('pinfo').textContent = it.info || '';
   if (!it.label) { $('ptext').textContent = it.note; pr.querySelector('kbd').style.display = 'none'; $('prog').style.width = '0%'; G.interactT = 0; return; }
-  pr.querySelector('kbd').style.display = '';
+  const kb = pr.querySelector('kbd'); kb.style.display = ''; kb.textContent = it.need < 0.3 ? 'Right-click' : 'Hold right-click';
   $('ptext').textContent = it.label;
   const holding = keys.has('Mouse2') || keys.has('PadUse');
+  if (!holding) G.useLock = false;   // one action per press: let go to do the next one
   if (G.interact !== it.key) { G.interact = it.key; G.interactT = 0; }
-  G.interactT = holding ? G.interactT + dt : Math.max(0, G.interactT - dt * 2);
+  G.interactT = holding && !G.useLock ? G.interactT + dt : Math.max(0, G.interactT - dt * 2);
   const need = it.need || 1.3;
   $('prog').style.width = Math.min(100, G.interactT / need * 100) + '%';
-  if (G.interactT >= need) { G.interactT = 0; it.run(); }
+  if (G.interactT >= need) { G.interactT = 0; G.useLock = true; it.run(); }
 }
 
 /* ---------------- raiders ---------------- */
@@ -3674,7 +3697,7 @@ function frame(now) {
     if (moving && (FOOT.on || INVMODE === 'loot')) closeInv();
     else { invUI.update(dt); for (const k of [...pressed]) if (!k.startsWith('Key') || 'WASD'.indexOf(k[3]) < 0) pressed.delete(k); }
   }
-  if (G.state === 'drive' && !G.paused && !INVMODE && (pressed.has('KeyE') || pressed.has('Tab'))) openInv(FOOT.on ? (atTruck(4.5) ? 'truck' : 'self') : 'cab');
+  if (G.state === 'drive' && !G.paused && !INVMODE && (pressed.has('KeyE') || pressed.has('Tab'))) openInv(FOOT.on ? (extAccess() ? 'truck' : cabAccess() ? 'cab' : 'self') : 'cab');
   if (G.state === 'drive' && !G.paused && !INVMODE) for (let k = 1; k <= 5; k++) if (pressed.has('Digit' + k)) {
     const u = INV.hot.binds[k - 1], f = u != null ? I.findInst(INV_PLAYER(), u) : null;
     if (!f) toast('Hotbar slot ' + k + ' is empty (E: drag an item onto it)', '', 2000);
@@ -3682,12 +3705,13 @@ function frame(now) {
   }
   if (G.state === 'drive' && !G.paused) {
     if (INV.bags) { syncMounts(); syncDrops(); truck.mass = 1750 + INV.cargo; }
+    if (!FOOT.on && truck.speed > 5) for (const k of ['doorL', 'doorR', 'tailgate']) if (truckModel.doorOpen(k)) truckModel.setDoor(k, false);
     if (flashOn) {   // the flashlight runs on its batteries: about 2 game hours per set
       const f = flashlightInst();
       if (!f || !FOOT.on) flashOn = false;
       else { f.res = Math.max(0, f.res - dt * SET.time / 3600); if (frameN % 30 === 0) INV.dirty = true; if (f.res <= 0) { flashOn = false; toast('The flashlight died. Put in new batteries (E).', 'warn', 3500); } }
     }
-    if (pressed.has('KeyC') && !FOOT.on) { camMode = (camMode + 1) % 5; cineT = 0; toast(['Chase camera', 'Far chase camera', 'Cab camera', 'Hood camera', 'Roadside camera'][camMode], '', 1200); }
+    if (pressed.has('KeyC') && !FOOT.on) { camMode = CAMS[(CAMS.indexOf(camMode) + 1) % CAMS.length]; camYaw = 0; camPitch = 0; toast(CAM_NAME[camMode], '', 1200); }
     if (pressed.has('KeyI') && !FOOT.on) { truckModel.wash(); toast('Washer and wipers', '', 1200); }
     if (pressed.has('KeyL')) {
       if (!FOOT.on) lightsOn = !lightsOn;
@@ -3848,7 +3872,7 @@ function frame(now) {
     }
     $('loading').classList.add('hide');
     buildTitle(store.get('save', null));
-    window.__dl = { openMap, mapView, drawMap, MT, mapCenter, setMapStyle, parseCoords, raid: () => spawnRaider(), frameSim: (secs) => { for (let i = 0; i < secs * 30; i++) { updateRaiders(1 / 30); for (let k = 0; k < 4; k++) { for (const v of vehicles) v.step(FIXED); for (const v of vehicles) if (v.ai) { collideObstacles(v); collideCars(truck, v); } } } return vehicles.map(v => v.ai ? [+v.pos.distanceTo(truck.pos).toFixed(1), +v.speed.toFixed(1), v.hp, !!v.dead] : 'truck'); }, snap: () => { camInit = false; for (let i = 0; i < 90; i++) updateCamera(1 / 30, truck); lodDirty = true; lodUpdate(); }, sim: (secs, ctl) => { const out = []; const n = Math.round(secs / FIXED); for (let i = 0; i < n; i++) { const wx = wxOf(truck.pos.x), wy = wyOf(truck.pos.z); refreshCarRoads(wx, wy); if (i % 60 === 0) { truck.surfCache = C.surfaceAt(wx, wy, truck.pos.y); lodUpdate(); } if (i % 6 === 0) truck.waterY = C.waterAt(wx, wy).lvl; truck.ctl = Object.assign({ thr: 0, brk: 0, steer: 0, hb: 0 }, typeof ctl === 'function' ? ctl(i * FIXED, truck) : ctl); truck.step(FIXED); collideObstacles(truck); if (Math.abs(truck.pos.x) > 2500 || Math.abs(truck.pos.z) > 2500) rebase(Math.round(wxOf(truck.pos.x) / 1000) * 1000, Math.round(wyOf(truck.pos.z) / 1000) * 1000); if (i % 120 === 0) out.push([+(i * FIXED).toFixed(1), +truck.speed.toFixed(1), truck.gear, Math.round(truck.rpm), +truck.up.y.toFixed(2), GQ.road ? 1 : 0, +(truck.pos.y - ground(truck.pos.x, truck.pos.z).h).toFixed(2)]); } return out; }, G, truck, C, NODES, scene, renderer, camera, startAt, STARTS, U, vehicles, setCam: (m) => { camMode = m; }, setView: (yaw, pitch, dist) => { camYaw = yaw; camPitch = pitch; if (dist) camDist = dist; lookIdle = -1e9; }, truckModel, cabView, PAINTS, ground, wxOf, wyOf, region: () => region, sunVector, FOOT, updateFoot, toggleFoot, toggleFly, keys, pressed, findInteraction, OBST, WEATHERS, roomAt, setFlash: (v) => { flashOn = !!v; }, INV, O, ICONS, MODELS, AIM, aimTarget, eatItem, CAT, invOpen: (m, g) => openInv(m, g), invClose: () => closeInv(), packInv, loadInv, lootGrid, openLoot, dropItem, skyNow: () => { updateAtmosphere(0); updateSkyCube(true); updateEnv(true); }, postMat, frameRender: () => { updateSkyCube(false); renderFrame(); } };
+    window.__dl = { openMap, mapView, drawMap, MT, mapCenter, setMapStyle, parseCoords, raid: () => spawnRaider(), frameSim: (secs) => { for (let i = 0; i < secs * 30; i++) { updateRaiders(1 / 30); for (let k = 0; k < 4; k++) { for (const v of vehicles) v.step(FIXED); for (const v of vehicles) if (v.ai) { collideObstacles(v); collideCars(truck, v); } } } return vehicles.map(v => v.ai ? [+v.pos.distanceTo(truck.pos).toFixed(1), +v.speed.toFixed(1), v.hp, !!v.dead] : 'truck'); }, snap: () => { camInit = false; for (let i = 0; i < 90; i++) updateCamera(1 / 30, truck); lodDirty = true; lodUpdate(); }, sim: (secs, ctl) => { const out = []; const n = Math.round(secs / FIXED); for (let i = 0; i < n; i++) { const wx = wxOf(truck.pos.x), wy = wyOf(truck.pos.z); refreshCarRoads(wx, wy); if (i % 60 === 0) { truck.surfCache = C.surfaceAt(wx, wy, truck.pos.y); lodUpdate(); } if (i % 6 === 0) truck.waterY = C.waterAt(wx, wy).lvl; truck.ctl = Object.assign({ thr: 0, brk: 0, steer: 0, hb: 0 }, typeof ctl === 'function' ? ctl(i * FIXED, truck) : ctl); truck.step(FIXED); collideObstacles(truck); if (Math.abs(truck.pos.x) > 2500 || Math.abs(truck.pos.z) > 2500) rebase(Math.round(wxOf(truck.pos.x) / 1000) * 1000, Math.round(wyOf(truck.pos.z) / 1000) * 1000); if (i % 120 === 0) out.push([+(i * FIXED).toFixed(1), +truck.speed.toFixed(1), truck.gear, Math.round(truck.rpm), +truck.up.y.toFixed(2), GQ.road ? 1 : 0, +(truck.pos.y - ground(truck.pos.x, truck.pos.z).h).toFixed(2)]); } return out; }, G, truck, C, NODES, scene, renderer, camera, startAt, STARTS, U, vehicles, setCam: (m) => { camMode = m; }, setView: (yaw, pitch, dist) => { camYaw = yaw; camPitch = pitch; if (dist) camDist = dist; lookIdle = -1e9; }, truckModel, cabView, PAINTS, ground, wxOf, wyOf, region: () => region, sunVector, FOOT, updateFoot, toggleFoot, toggleFly, keys, pressed, findInteraction, OBST, WEATHERS, roomAt, setFlash: (v) => { flashOn = !!v; }, INV, O, truckModel, getCam: () => [camMode, camYaw, ENTER.t], setCam: (m, y) => { camMode = m; camYaw = y; }, ICONS, MODELS, AIM, aimTarget, eatItem, CAT, invOpen: (m, g) => openInv(m, g), invClose: () => closeInv(), packInv, loadInv, lootGrid, openLoot, dropItem, skyNow: () => { updateAtmosphere(0); updateSkyCube(true); updateEnv(true); }, postMat, frameRender: () => { updateSkyCube(false); renderFrame(); } };
     requestAnimationFrame(frame);
   } catch (e) {
     console.error(e);

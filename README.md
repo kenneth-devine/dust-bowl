@@ -70,12 +70,12 @@ and walk into the empty towns.
 | **Space** | Handbrake (drifts) |
 | **Q** | Power mode for steep climbs |
 | **M** | Road atlas: click to set a waypoint, or drop the truck anywhere in the US |
-| **X** | Get out and walk (L flashlight) |
-| **Right-click** (hold) | On foot: use what the dot in the middle points at (crates, wrecks, pumps, items on the ground, water), or the item in your hand (eat, drink, bandage). Jerry can in hand + truck: pour fuel. Wrench in hand + truck: repair with scrap from your backpack |
-| **E** | Inventory: backpack, hotbar; the cab or the truck bed and racks when you are at the truck. Drag an item out to drop it |
+| **X** | Get out and walk (L flashlight). To get back in, right-click the driver's door to open it, then X next to it |
+| **Right-click** (hold) | On foot: use what the dot in the middle points at (doors and tailgate, crates, wrecks, pumps, items on the ground, water), or the item in your hand (eat, drink, bandage). Jerry can in hand + truck: pour fuel. Wrench in hand + truck: repair with scrap from your backpack |
+| **E** | Inventory: backpack, hotbar; the cab (from the seat or at an open door) or the bed and racks (at the open tailgate). Drag an item out to drop it |
 | **1 - 5** | Take a hotbar item in hand |
 | **Z** | Fly (noclip) |
-| **C** | Change camera |
+| **C** | Camera: first person, hood, chase (the mouse looks around) |
 | **G** | Quick menu: time of day, weather, god mode |
 | **Esc** | Pause, settings, all controls |
 
