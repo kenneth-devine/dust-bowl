@@ -6,6 +6,7 @@ import * as THREE from './three.module.js';
 import { buildTruck, PAINTS, L_TRUCK, L_MASK } from './truck.js';
 import * as I from './inventory.js';
 import { createInvUI } from './invui.js';
+import { loadItemModels, renderIcons, MODELS, ICONS } from './itemmodels.js';
 const C = window.WorldCore;
 const $ = (id) => document.getElementById(id);
 const clamp = (v, a, b) => v < a ? a : v > b ? b : v;
@@ -1241,7 +1242,8 @@ function buildNodeObjects(n, m) {
           addObstacle(n, { t: 'c', x: wx + px * Math.cos(yaw) + pz * Math.sin(yaw), y: wy + px * Math.sin(yaw) - pz * Math.cos(yaw), r: lx === 0.18 || lx === -0.18 ? 0.6 : 0.3, h: B[o + 1] + 6 });
         }
         // ids from the position: the id slot is float32 and loses digits (live ids are large), so ids collided
-        n.loot.push({ id: 'p' + Math.round(wx) + '_' + Math.round(wy), kind: 'pump', x: wx, y: wy, r: 12 });
+        const pts = [-0.18, 0.18].map((lx) => { const px = lx * B[o + 4]; return [wx + px * Math.cos(yaw), wy + px * Math.sin(yaw)]; });   // the two pump islands
+        n.loot.push({ id: 'p' + Math.round(wx) + '_' + Math.round(wy), kind: 'pump', x: wx, y: wy, r: 12, pts, ah: B[o + 1] });
       }
     }
     for (const [gk, list] of groups) {
@@ -1282,7 +1284,7 @@ function buildNodeObjects(n, m) {
         const c = WRECK_COLS[Wd[o + 6]]; cols[i * 3] = c[0]; cols[i * 3 + 1] = c[1]; cols[i * 3 + 2] = c[2];
         const wx = m.x0 + Wd[o], wy = m.y0 - Wd[o + 2], yaw = Wd[o + 3];
         addObstacle(n, { t: 'b', x: wx, y: wy, hx: 2.5, hy: 1.0, c: Math.cos(yaw), s: Math.sin(yaw), h: Wd[o + 1] + 1.8, wreck: true });
-        n.loot.push({ id: 'w' + Math.round(wx) + '_' + Math.round(wy), kind: 'wreck', x: wx, y: wy, r: 5.5 });   // position id (see husks)
+        n.loot.push({ id: 'w' + Math.round(wx) + '_' + Math.round(wy), kind: 'wreck', x: wx, y: wy, r: 5.5, ah: Wd[o + 1], c: Math.cos(yaw), s: Math.sin(yaw) });   // position id (see husks)
       });
       g.add(instanced(WRECK_GEO[v], wreckMat, mats, cols, true, true));
     });
@@ -1766,7 +1768,7 @@ let camMode = 0, camYaw = 0, camPitch = 0, camDist = 7.5, lookIdle = 9, camInit 
 const cine = new THREE.Vector3(); let cineT = 0;
 const _eul = new THREE.Euler(), _q2 = new THREE.Quaternion();
 function updateCamera(dt, v) {
-  flash.intensity = 0; handMesh.visible = false;   // flashlight and the item in hand only on foot
+  flash.intensity = 0; handObj.visible = false;   // flashlight and the item in hand only on foot
   v.axes();
   const speed = v.v.length();
   const flatF = _v1.set(v.fwd.x, 0, v.fwd.z).normalize();
@@ -2033,8 +2035,9 @@ window.addEventListener('keydown', (e) => {
 window.addEventListener('keyup', (e) => keys.delete(e.code));
 window.addEventListener('blur', () => keys.clear());
 let dragging = false, lastMX = 0, lastMY = 0;
-canvas.addEventListener('mousedown', (e) => { dragging = true; lastMX = e.clientX; lastMY = e.clientY; audio.init(); if (FOOT.on && G.state === 'drive' && !G.paused) lockPointer(); });
-window.addEventListener('mouseup', () => dragging = false);
+canvas.addEventListener('contextmenu', (e) => e.preventDefault());
+canvas.addEventListener('mousedown', (e) => { if (e.button === 2) keys.add('Mouse2'); dragging = true; lastMX = e.clientX; lastMY = e.clientY; audio.init(); if (FOOT.on && G.state === 'drive' && !G.paused) lockPointer(); });
+window.addEventListener('mouseup', (e) => { dragging = false; if (e.button === 2) keys.delete('Mouse2'); });
 window.addEventListener('mousemove', (e) => {
   if (FOOT.on && document.pointerLockElement === canvas) {
     FOOT.yaw -= e.movementX * 0.0024; FOOT.pitch = clamp(FOOT.pitch - e.movementY * 0.0024, -1.5, 1.5); return;
@@ -2075,8 +2078,7 @@ function readControls(dt) {
     if (rt > 0.02) thr = Math.max(thr, rt); if (lt > 0.02) brk = Math.max(brk, lt);
     if (p.buttons[0] && p.buttons[0].pressed) hb = 1;
     const rx = p.axes[2] || 0, ry = p.axes[3] || 0; if (Math.abs(rx) > 0.15 || Math.abs(ry) > 0.15) { camYaw -= rx * dt * 2.5; camPitch = clamp(camPitch + ry * dt * 1.5, -0.3, 1.2); lookIdle = 0; }
-    if (p.buttons[2] && p.buttons[2].pressed && !p._x) pressed.add('KeyE'); p._x = p.buttons[2] && p.buttons[2].pressed;
-    if (p.buttons[2] && p.buttons[2].pressed) keys.add('PadE'); else keys.delete('PadE');
+    if (p.buttons[2] && p.buttons[2].pressed) keys.add('PadUse'); else keys.delete('PadUse');   // X: hold to use, like right-click
     if (p.buttons[3] && p.buttons[3].pressed && !p._y) pressed.add('KeyC'); p._y = p.buttons[3] && p.buttons[3].pressed;
     if (p.buttons[9] && p.buttons[9].pressed && !p._s) pressed.add('Escape'); p._s = p.buttons[9] && p.buttons[9].pressed;
     if (p.buttons[8] && p.buttons[8].pressed && !p._b) pressed.add('KeyM'); p._b = p.buttons[8] && p.buttons[8].pressed;
@@ -2198,15 +2200,15 @@ const audio = {
 /* ---------------- game state ---------------- */
 const G = {
   state: 'title', paused: false,
-  fuel: 55, tank: 80, water: 85, cond: 100, inv: { cans: 1, bottles: 2, scrap: 2, tapes: 0 },
+  fuel: 55, tank: 80, water: 85, food: 80, health: 100, cond: 100, inv: { cans: 1, bottles: 2, scrap: 2, tapes: 0 },
   time: 7.4, day: 1, odo: 0, states: new Set(), lastState: '', trail: [], waypoint: null,
-  god: !!store.get('god', false), interact: null, interactT: 0, raiderT: 70, thirstT: 0, weather: { kind: 'clear', t: 6, fog: 1.5e-5, dust: 0, cloud: 0.3, target: null }
+  god: !!store.get('god', false), interact: null, interactT: 0, raiderT: 70, thirstT: 0, hungerT: 0, weather: { kind: 'clear', t: 6, fog: 1.5e-5, dust: 0, cloud: 0.3, target: null }
 };
 function saveGame() {
   if (G.state !== 'drive') return;
   const wx = wxOf(truck.pos.x), wy = wyOf(truck.pos.z);
   truck.axes();
-  store.set('save', { wx, wy, h: truck.pos.y, yaw: Math.atan2(-truck.fwd.z, truck.fwd.x), fuel: G.fuel, water: G.water, cond: G.cond, time: G.time, day: G.day, odo: G.odo, states: [...G.states], wp: G.waypoint, station: audio.station, parked: !!truck.parked });
+  store.set('save', { wx, wy, h: truck.pos.y, yaw: Math.atan2(-truck.fwd.z, truck.fwd.x), fuel: G.fuel, water: G.water, food: G.food, health: G.health, cond: G.cond, time: G.time, day: G.day, odo: G.odo, states: [...G.states], wp: G.waypoint, station: audio.station, parked: !!truck.parked });
   store.set('looted', [...looted].slice(-6000));
   store.set('inv', packInv());
   store.set('trail', G.trail.slice(-5000));
@@ -2384,7 +2386,8 @@ const TAPES = ['Open Country', 'Night Interstate', 'High Desert', 'Rain on the P
    INVENTORY AND ITEMS (docs/INVENTORY.md). Logic: js/inventory.js. Screen: js/invui.js.
    Data: data/items.json (the catalog), data/containers.json (grids, mount slots, loot tables, start loadout).
    Your gear: backpack grid + shoulder slot + hotbar (pointers, 1-5 takes an item in hand). The truck: glovebox,
-   passenger seat and gun rack (Tab in the cab); bed, side racks, roof rack and tool mounts (Tab next to it).
+   passenger seat and gun rack (E in the cab); bed, side racks, roof rack and tool mounts (E next to it).
+   On foot, right-click (held) uses what you look at and the item in your hand (findInteraction).
    Containers in the world (crates, barrels, wrecks, raider buggies) open a grid that is searched one item at a time.
    Items without a .glb model show as purple-black checker cubes (on the truck, dropped, in hand).
    Items whose game system does not exist yet (hunger, health, weapons, campfires, ...) can be found, carried and
@@ -2392,7 +2395,7 @@ const TAPES = ['Open Country', 'Night Interstate', 'High Desert', 'Rain on the P
    ===================================================================== */
 const [ITEMS_JSON, CONT_JSON] = await Promise.all(['data/items.json', 'data/containers.json'].map((u) => fetch(u).then((r) => r.json())));
 const CAT = new I.Catalog(ITEMS_JSON), CSPEC = CONT_JSON;
-const INV = { bags: null, loot: new Map(), drops: [], hot: { binds: [null, null, null, null, null], hand: null }, pumps: new Set(), dirty: true, cargo: 0 };
+const INV = { bags: null, loot: new Map(), drops: [], hot: { binds: [null, null, null, null, null], hand: null }, pumps: new Set(), pumpLeft: new Map(), dirty: true, cargo: 0 };
 let INVMODE = null;   // null, or the open screen: 'self', 'cab', 'truck', 'loot'
 const LOOT_LABEL = { crate: 'crate', barrel: 'barrel', wreck: 'wreck', raider: 'raider buggy' };
 function freshBags() {
@@ -2404,22 +2407,22 @@ function freshBags() {
   return b;
 }
 function newInventory() {
-  Object.assign(INV, { bags: freshBags(), loot: new Map(), drops: [], hot: { binds: [null, null, null, null, null], hand: null }, pumps: new Set() });
+  Object.assign(INV, { bags: freshBags(), loot: new Map(), drops: [], hot: { binds: [null, null, null, null, null], hand: null }, pumps: new Set(), pumpLeft: new Map() });
   for (const [k, list] of Object.entries(CSPEC.start)) if (k[0] !== '_' && INV.bags[k]) for (const [id, n, res] of list) I.insert(CAT, INV.bags[k], I.makeItem(CAT, id, n, res));
   const first = (id) => INV.bags.backpack.items.find((o) => o.id === id);
-  INV.hot.binds[0] = first('flashlight') ? first('flashlight').uid : null; INV.hot.binds[1] = first('water_bottle') ? first('water_bottle').uid : null;
+  ['flashlight', 'water_bottle', 'wrench', 'granola_bar'].forEach((id, i) => { INV.hot.binds[i] = first(id) ? first(id).uid : null; });
   invChanged();
 }
 function packInv() {
   return { v: 1, uid: I.nextUid(), bags: Object.fromEntries(Object.entries(INV.bags).map(([k, c]) => [k, I.pack(c)])), hot: INV.hot,
-    loot: [...INV.loot].slice(-1500).map(([k, g]) => [k, I.pack(g)]), drops: INV.drops.slice(-300), pumps: [...INV.pumps].slice(-3000) };
+    loot: [...INV.loot].slice(-1500).map(([k, g]) => [k, I.pack(g)]), drops: INV.drops.slice(-300), pumps: [...INV.pumps].slice(-3000), pumpLeft: [...INV.pumpLeft].slice(-500) };
 }
 function loadInv(sv) {
   if (!sv || sv.v !== 1) { newInventory(); return; }
   const fresh = freshBags(); INV.bags = {};
   for (const k in fresh) INV.bags[k] = sv.bags[k] ? I.unpack(CAT, sv.bags[k]) : fresh[k];
   INV.loot = new Map((sv.loot || []).map(([k, g]) => [k, I.unpack(CAT, g)]));
-  INV.drops = (sv.drops || []).filter((d) => CAT.has(d.inst.id)); INV.hot = sv.hot || { binds: [null, null, null, null, null], hand: null }; INV.pumps = new Set(sv.pumps || []);
+  INV.drops = (sv.drops || []).filter((d) => CAT.has(d.inst.id)); INV.hot = sv.hot || { binds: [null, null, null, null, null], hand: null }; INV.pumps = new Set(sv.pumps || []); INV.pumpLeft = new Map(sv.pumpLeft || []);
   I.setUid(sv.uid || 1); invChanged();
 }
 const INV_PLAYER = () => [INV.bags.backpack, INV.bags.shoulder];
@@ -2458,6 +2461,7 @@ const invUI = createInvUI({
     toast('No room for the ' + itemName(inst)); invChanged(); invUI.redraw();
   },
   drop: (inst) => dropItem(inst),
+  icon: (id) => ICONS.get(id) || null,
   actions: (inst, c) => itemActions(inst, c)
 });
 function openInv(mode, grid) {
@@ -2499,7 +2503,9 @@ function pickUp(dr) {
   if (!INV_PLAYER().some((c) => I.insert(CAT, c, inst)) && !(atTruck() && [...INV_CAB(), ...INV_EXT()].some((c) => I.insert(CAT, c, inst)))) { toast('No room for the ' + itemName(inst)); invChanged(); return; }
   INV.drops.splice(INV.drops.indexOf(dr), 1); toast('Picked up the ' + itemName(inst), '', 1600); invChanged();
 }
-/* ---- using things ---- */
+/* ---- using things ----
+   On foot, hold right-click on what you look at (the dot in the middle of the screen). What it does depends on the
+   target and on the item in your hand: see findInteraction(). Nothing in the world can be used from the cab. */
 function pourCan(inst) {
   const room = G.tank - G.fuel, a = Math.min(room, inst.res);
   if (inst.res < 0.1) { toast('The jerry can is empty'); return; }
@@ -2513,21 +2519,30 @@ function drinkBottle(inst, c) {
   G.water = Math.min(100, G.water + (d.consumables.thirst || 30) * inst.res / d.resource.max);
   if (inst.n > 1) { inst.n--; const e = I.makeItem(CAT, inst.id, 1, 0); if (!I.insert(CAT, c, e) && !INV_PLAYER().some((q) => I.insert(CAT, q, e))) dropItem(e); }
   else inst.res = 0;
-  toast('You drink. Warm, but it helps.'); invChanged();
+  toast('You drink. Warm, but it helps.', '', 1800); invChanged();
+}
+const fx = (v) => (v > 0 ? '+' : '') + v;
+function eatItem(inst) {   // food, eaten cold (cooking waits for campfires)
+  const d = CAT.get(inst.id), e = (d.consumables && d.consumables.cold) || {};
+  G.food = clamp(G.food + (e.hunger || 0), 0, 100); G.water = clamp(G.water + (e.thirst || 0), 0, 100); G.health = clamp(G.health + (e.health || 0), 0, 100);
+  inst.n--; toast('You eat the ' + d.name.toLowerCase().replace(/\s*\(.*\)$/, '') + ' (' + fx(e.hunger || 0) + ' food' + (e.thirst ? ', ' + fx(e.thirst) + ' water' : '') + ')', '', 2000); invChanged();
+}
+function healItem(inst) {
+  const d = CAT.get(inst.id), k = d.consumables.health || 0;
+  G.health = Math.min(100, G.health + k); inst.n--;
+  toast('You use the ' + d.name.toLowerCase() + ' (+' + k + ' health)', '', 2000); invChanged();
 }
 function fillWater(conts) {   // lakes, rivers, the jug: fill every empty or part-full water container
   let n = 0;
   for (const c of conts) for (const o of I.listItems(c)) { const d = CAT.get(o.id); if (d.resource && d.resource.type === 'water' && o.res < d.resource.max) { o.res = d.resource.max; n += o.n; } }
   invChanged(); return n;
 }
-function repairTruck() {
-  if (G.cond >= 99) { toast('The truck is in good shape'); return; }
-  if (truck.speed > 1) { toast('Stop the truck first'); return; }
-  if (!atTruck(4)) { toast('Walk to the truck first'); return; }
-  const R = reach(), kit = itemsOf(R, 'toolkit').length > 0;
-  if (kit && I.take(CAT, R, 'scrap_metal', 1)) { G.cond = Math.min(100, G.cond + CAT.get('scrap_metal').repair); toast('Bolted on a piece of scrap (+20)'); }
-  else if (I.take(CAT, R, 'duct_tape', 1)) { G.cond = Math.min(100, G.cond + CAT.get('duct_tape').repair); toast('Taped it up. It will hold (+10)'); }
-  else toast(kit ? 'No scrap or duct tape' : 'You need a toolkit and scrap, or duct tape');
+const scrapCount = () => I.count(INV_PLAYER(), 'scrap_metal');
+function repairTruck(inst) {   // wrench in hand: one piece of scrap from your backpack; duct tape in hand: the tape
+  const use = CAT.get(inst.id).use.action;
+  if (use === 'patch') { G.cond = Math.min(100, G.cond + (CAT.get(inst.id).repair || 10)); inst.n--; toast('Taped it up. It will hold (+10)', '', 1800); }
+  else if (I.take(CAT, INV_PLAYER(), 'scrap_metal', 1)) { G.cond = Math.min(100, G.cond + CAT.get('scrap_metal').repair); toast('Bolted on a piece of scrap (+20)', '', 1800); }
+  else toast('No scrap metal in your backpack');
   invChanged();
 }
 function flashlightInst() {
@@ -2551,30 +2566,31 @@ function unpackBox(inst, c) {
   }
   toast('Unpacked ' + y.n + ' ' + CAT.get(y.id).name); invChanged();
 }
-/* the right-click menu */
-const NEEDS_TXT = { hunger: 'Hunger is not in the game yet', health: 'Health is not in the game yet', weapons: 'Weapons are not in the game yet', campfires: 'Campfires are not in the game yet' };
+/* the right-click menu in the inventory */
+const NEEDS_TXT = { weapons: 'Weapons are not in the game yet', campfires: 'Campfires are not in the game yet' };
+const IN_HAND_TXT = 'Take it in hand (1-5), look at the truck and hold right-click';
 function itemActions(inst, c) {
   const d = CAT.get(inst.id), use = d.use && d.use.action, A = [], mine = INV_PLAYER().includes(c);
   const add = (label, enabled, run, note) => A.push({ label, enabled, run, note });
   if (use === 'drink') add('Drink', inst.res > 0.01, () => drinkBottle(inst, c), inst.res > 0.01 ? '+' + d.consumables.thirst + ' water' : 'Empty: refill at a lake, river or the jug');
-  if (use === 'pour') add('Pour into the tank', atTruck(4) && inst.res > 0.1 && G.fuel < G.tank - 0.5, () => pourCan(inst), atTruck(4) ? Math.round(inst.res) + ' L in the can' : 'Stand at the truck');
+  if (use === 'eat') { const e = d.consumables.cold || {}; add('Eat', true, () => eatItem(inst), fx(e.hunger || 0) + ' food' + (e.thirst ? ', ' + fx(e.thirst) + ' water' : '')); }
+  if (use === 'heal') add('Use', G.health < 99.5, () => healItem(inst), G.health < 99.5 ? '+' + d.consumables.health + ' health' : 'You are not hurt');
+  if (use === 'pour') add('Pour into the tank', false, null, IN_HAND_TXT + ' (' + Math.round(inst.res) + ' L in the can)');
   if (use === 'refill') { const empt = itemsOf(reach(), 'water_bottle').filter((x) => x.inst.res < 1).length; add('Fill the water bottles', inst.res >= 1 && empt > 0, () => { let n = 0; for (const x of itemsOf(reach(), 'water_bottle')) while (x.inst.res < 1 && inst.res >= 1 && n < 99) { const k = x.inst.n; if (inst.res < k) break; inst.res -= k; x.inst.res = 1; n += k; } toast('Filled ' + n + ' bottle' + (n === 1 ? '' : 's')); invChanged(); }, Math.round(inst.res) + ' L in the jug'); }
   if (use === 'flashlight') add(flashOn ? 'Turn off' : 'Turn on', FOOT.on && inst.res > 0, () => { flashOn = !flashOn; }, inst.res > 0 ? (inst.res * 60 | 0) + ' min of light left' : 'Dead: put in batteries');
   if (use === 'battery') add('Put in the flashlight', true, () => putBattery([c, ...INV_PLAYER()]));
-  if (use === 'repair' || use === 'patch') add(use === 'patch' ? 'Patch the truck (+10)' : 'Repair the truck', atTruck(4) && G.cond < 99, () => repairTruck(), atTruck(4) ? (use === 'repair' ? 'Toolkit + scrap: +20' : '') : 'Stand at the truck');
+  if (use === 'repair' || use === 'patch') add(use === 'patch' ? 'Patch the truck (+10)' : 'Repair the truck', false, null, IN_HAND_TXT + (use === 'repair' ? ' (uses scrap from your backpack, +20 each)' : ''));
   if (use === 'unpack') add('Unpack', true, () => unpackBox(inst, c), d.use.yields.n + ' ' + CAT.get(d.use.yields.id).name);
   if (use === 'atlas') add('Read the atlas', true, () => { closeInv(); openMap(true); });
   if (use === 'cassette') add('Play in the cab', true, () => toast('Tapes add radio stations: press N in the truck'));
-  if (d.category === 'food') add('Eat', false, null, NEEDS_TXT.hunger);
-  else if (d.category === 'medical') add('Use', false, null, NEEDS_TXT.health);
-  else if (d.needs && !use) add('Use', false, null, NEEDS_TXT[d.needs] || 'Waits for ' + d.needs);
+  if (d.needs && !use) add('Use', false, null, NEEDS_TXT[d.needs] || 'Waits for ' + d.needs);
   if (mine) add(INV.hot.hand === inst.uid ? 'Put away (empty hands)' : 'Take in hand', true, () => { INV.hot.hand = INV.hot.hand === inst.uid ? null : inst.uid; });
   if (mine && d.mountTags.includes('shoulder') && c !== INV.bags.shoulder) add('Sling on the shoulder', !INV.bags.shoulder.items[0], () => { I.remove(c, inst); I.insert(CAT, INV.bags.shoulder, inst) || I.insert(CAT, c, inst); });
   if (inst.n > 1) add('Split the stack', true, () => { const h = I.splitHalf(inst); if (!I.insert(CAT, c, h)) { inst.n += h.n; toast('No room to split'); } });
   add('Drop', true, () => { I.remove(c, inst); dropItem(inst); });
   return A;
 }
-/* ---- what you see: placeholder cubes on the truck, on the ground and in your hand ---- */
+/* ---- what you see: the item models (js/itemmodels.js), or checker cubes until an item has one ---- */
 const CHECK_TEX = (() => {
   const cv = document.createElement('canvas'); cv.width = cv.height = 8; const x = cv.getContext('2d');
   for (let i = 0; i < 8; i++) for (let j = 0; j < 8; j++) { x.fillStyle = (i + j) % 2 ? '#000000' : '#8a1cff'; x.fillRect(i, j, 1, 1); }
@@ -2582,7 +2598,23 @@ const CHECK_TEX = (() => {
 })();
 const checkMat = patch(new THREE.MeshStandardMaterial({ map: CHECK_TEX, roughness: 0.55, metalness: 0, emissive: 0x2a0750, emissiveIntensity: 0.25 }), { key: 'check' });
 const CUBE = new THREE.BoxGeometry(1, 1, 1).translate(0, 0.5, 0);   // origin at the bottom centre, like the models (docs/INVENTORY.md 9)
-function itemMesh(id) { const m = new THREE.Mesh(CUBE, checkMat), sz = CAT.get(id).size; m.scale.set(sz[0], sz[1], sz[2]); m.castShadow = true; m.receiveShadow = true; return m; }
+const MODEL_TPL = new Map();   // id -> the loaded model with fog-patched materials (clones share geometry and materials)
+function modelTpl(id) {
+  let t = MODEL_TPL.get(id); if (t) return t;
+  const src = MODELS.get(id); if (!src) return null;
+  t = src.clone(true); const mats = new Map();
+  t.traverse((m) => {
+    if (!m.isMesh) return;
+    m.castShadow = true; m.receiveShadow = true;
+    if (!mats.has(m.material.uuid)) mats.set(m.material.uuid, patch(m.material.clone(), { key: 'item' }));
+    m.material = mats.get(m.material.uuid);
+  });
+  MODEL_TPL.set(id, t); return t;
+}
+function itemMesh(id) {
+  const t = modelTpl(id); if (t) return t.clone(true);
+  const m = new THREE.Mesh(CUBE, checkMat), sz = CAT.get(id).size; m.scale.set(sz[0], sz[1], sz[2]); m.castShadow = true; m.receiveShadow = true; return m;
+}
 // mount sockets in truck coordinates (x forward, y up, z right): where racked items sit
 const MOUNTS = {
   side_left: [[-1.3, 0.02, -0.99], [-1.8, 0.02, -0.99]], side_right: [[-1.3, 0.02, 0.99], [-1.8, 0.02, 0.99]],
@@ -2601,7 +2633,8 @@ function syncMounts() {
     m.position.set(p[0], p[1], p[2]);
     if (k === 'tools') m.rotation.x = -Math.PI / 2;            // long tools stand up behind the cab
     if (k === 'side_left' || k === 'side_right') m.rotation.y = Math.PI / 2;
-    m.layers.set(L_TRUCK); m.layers.enable(L_MASK);
+    m.traverse((q) => { q.layers.set(L_TRUCK); q.layers.enable(L_MASK); });
+    m.userData.item = true;
     truckModel.group.add(m); mountMeshes.push(m);
   });
 }
@@ -2612,16 +2645,27 @@ function syncDrops() {
   if (key !== dropKey) { dropKey = key; dropGroup.clear(); for (const d of INV.drops) { const m = itemMesh(d.inst.id); m.userData.d = d; dropGroup.add(m); } }
   for (const m of dropGroup.children) { const d = m.userData.d; m.position.set(d.x - O.x, d.h, -(d.y - O.y)); m.rotation.y = (d.inst.uid * 2.4) % 6.283; }
 }
-const handMesh = new THREE.Mesh(CUBE, checkMat); handMesh.visible = false; scene.add(handMesh);
+const handObj = new THREE.Group(); handObj.visible = false; scene.add(handObj);
 let handId = null;
 function placeHand() {   // the item in hand, held low on the right in first person
   const h = FOOT.on && !FOOT.fly && !INVMODE ? handInst() : null;
-  handMesh.visible = !!h; if (!h) return;
-  if (h.id !== handId) { handId = h.id; const sz = CAT.get(h.id).size, k = Math.min(1, 0.32 / Math.max(...sz)); handMesh.scale.set(sz[0] * k, sz[1] * k, sz[2] * k); }
-  handMesh.position.set(0.24, -0.3, -0.7).applyMatrix4(camera.matrixWorld);
-  handMesh.quaternion.copy(camera.quaternion);
+  handObj.visible = !!h; if (!h) return;
+  if (h.id !== handId) {
+    handId = h.id; handObj.clear();
+    const m = itemMesh(h.id), sz = CAT.get(h.id).size, k = Math.min(1, 0.24 / Math.max(...sz));
+    m.scale.multiplyScalar(k); m.position.y = -sz[1] * k / 2; m.rotation.y = -0.55;
+    m.traverse((q) => { q.castShadow = false; });
+    handObj.add(m);
+  }
+  handObj.position.set(0.28, -0.27, -0.72).applyMatrix4(camera.matrixWorld);
+  handObj.quaternion.copy(camera.quaternion);
 }
 newInventory();   // a fresh loadout until a game starts or loads (newGame / restore replace it)
+// models arrive after the game starts: then the icons, and every placed item is rebuilt with its model
+loadItemModels(CAT).then(() => {
+  renderIcons(CAT, 44);
+  mountKey = ''; dropKey = ''; handId = null; INV.dirty = true; if (INVMODE) invUI.redraw();
+});
 /* HUD hotbar */
 function drawHotbar() {
   const el = $('hot'); el.innerHTML = '';
@@ -2629,8 +2673,8 @@ function drawHotbar() {
     const f = uid != null ? I.findInst(INV_PLAYER(), uid) : null, b = document.createElement('div');
     b.className = 'hb' + (f ? '' : ' empty') + (f && INV.hot.hand === uid ? ' on' : '');
     if (f) {
-      const d = CAT.get(f.inst.id);
-      b.innerHTML = `<span class="t"><u>${i + 1}</u>${d.name.replace(/\s*\(.*\)$/, '')}</span>` + (f.inst.n > 1 ? `<span class="n">×${f.inst.n}</span>` : '') + (d.resource ? `<i><b style="width:${Math.round(f.inst.res / d.resource.max * 100)}%"></b></i>` : '');
+      const d = CAT.get(f.inst.id), ic = ICONS.get(f.inst.id);
+      b.innerHTML = (ic ? `<img src="${ic}" alt="">` : '') + `<span class="t"><u>${i + 1}</u>${d.name.replace(/\s*\(.*\)$/, '')}</span>` + (f.inst.n > 1 ? `<span class="n">×${f.inst.n}</span>` : '') + (d.resource ? `<i><b style="width:${Math.round(f.inst.res / d.resource.max * 100)}%"></b></i>` : '');
     } else b.innerHTML = `<u>${i + 1}</u>`;
     el.appendChild(b);
   });
@@ -2640,58 +2684,143 @@ function drawHotbar() {
 const truckShows = () => !INV.bags ? {} : ({ cans: itemsOf([INV.bags.bed], 'jerry_can').length, bottles: itemsOf([INV.bags.passenger, INV.bags.glovebox], 'water_bottle').reduce((a, x) => a + x.inst.n, 0),
   scrap: itemsOf([INV.bags.bed], 'scrap_metal').reduce((a, x) => a + x.inst.n, 0), tapes: itemsOf([INV.bags.glovebox, INV.bags.passenger], 'cassette_tape').length });
 const tapeCount = () => Math.min(TAPES.length, itemsOf([...INV_PLAYER(), ...INV_CAB(), ...INV_EXT()], 'cassette_tape').reduce((a, x) => a + x.inst.n, 0));
-function pumpFuel(spot) {   // hand pump: into the tank first (when you are at the truck), the rest into jerry cans you can reach
-  const r = I.rng(I.hashStr(spot.id + 'p')); let l = Math.round(25 + r() * 35), got = [];
-  if (atTruck(6)) { const a = Math.min(G.tank - G.fuel, l); G.fuel += a; l -= a; if (a > 0.5) got.push(Math.round(a) + ' L into the tank'); }
-  let c = 0; for (const x of itemsOf(reach(), 'jerry_can')) { const a = Math.min(20 - x.inst.res, l); x.inst.res += a; l -= a; c += a; }
-  if (c > 0.5) got.push(Math.round(c) + ' L into jerry cans');
-  INV.pumps.add(spot.id); invChanged();
-  toast(got.length ? 'Pumped ' + got.join(', ') : 'Nothing to pump into: bring the truck or a jerry can');
+/* hand pumps at old fuel stations: each holds 25-60 L (from its id), pumped into the jerry can in your hand */
+function pumpStock(spot) {
+  if (INV.pumps.has(spot.id)) return 0;
+  if (INV.pumpLeft.has(spot.id)) return INV.pumpLeft.get(spot.id);
+  const r = I.rng(I.hashStr(spot.id + 'p')); return Math.round(25 + r() * 35);
+}
+function pumpFuel(spot, can) {
+  const l = pumpStock(spot), a = Math.min(l, 20 - can.res);
+  can.res = Math.round((can.res + a) * 100) / 100;
+  if (l - a < 0.5) { INV.pumps.add(spot.id); INV.pumpLeft.delete(spot.id); } else INV.pumpLeft.set(spot.id, l - a);
+  toast('Pumped ' + Math.round(a) + ' L into the jerry can' + (l - a < 0.5 ? '. The pump is dry now.' : ''), '', 2200); invChanged();
 }
 function hashStr(s) { let h = 0; for (let i = 0; i < s.length; i++) h = (h * 31 + s.charCodeAt(i)) | 0; return h; }
+
+/* ---- aiming: a ray from the eye along the view, out to arm's reach ---- */
+const REACH = 3.0;
+const AIM = { o: new THREE.Vector3(), d: new THREE.Vector3(), ray: new THREE.Ray(), inv: new THREE.Matrix4(), truckBox: null, it: null };
+function raySphere(cx, cy, cz, r) {   // distance along the view ray to a sphere (scene coordinates), Infinity on a miss
+  const ox = AIM.o.x - cx, oy = AIM.o.y - cy, oz = AIM.o.z - cz, b = ox * AIM.d.x + oy * AIM.d.y + oz * AIM.d.z, c = ox * ox + oy * oy + oz * oz - r * r;
+  if (c < 0) return 0;
+  const h = b * b - c; return h < 0 || b > 0 ? Infinity : -b - Math.sqrt(h);
+}
+function rayBoxW(wx, wy, h0, c, s, hx, hy, hz) {   // the same for a box in world coordinates (yaw as cos/sin, like obstacles)
+  const dx = wxOf(AIM.o.x) - wx, dy = wyOf(AIM.o.z) - wy, vx0 = AIM.d.x, vy0 = -AIM.d.z;
+  const O3 = [dx * c + dy * s, -dx * s + dy * c, AIM.o.y - h0 - hz / 2], V3 = [vx0 * c + vy0 * s, -vx0 * s + vy0 * c, AIM.d.y], E = [hx, hy, hz / 2];
+  let t0 = 0, t1 = Infinity;
+  for (let k = 0; k < 3; k++) {
+    if (Math.abs(V3[k]) < 1e-9) { if (Math.abs(O3[k]) > E[k]) return Infinity; continue; }
+    let a = (-E[k] - O3[k]) / V3[k], b = (E[k] - O3[k]) / V3[k]; if (a > b) [a, b] = [b, a];
+    t0 = Math.max(t0, a); t1 = Math.min(t1, b); if (t0 > t1) return Infinity;
+  }
+  return t0;
+}
+function truckLocalBox() {   // the truck body in its own frame (once): what you aim at to pour fuel or repair
+  const g = truckModel.group, b = new THREE.Box3(), tmp = new THREE.Box3(), inv = new THREE.Matrix4(), mm = new THREE.Matrix4();
+  g.updateMatrixWorld(true); inv.copy(g.matrixWorld).invert();
+  g.traverse((m) => {
+    if (!m.isMesh || !m.geometry || m.userData.item || (m.parent && m.parent.userData.item)) return;
+    if (!m.geometry.boundingBox) m.geometry.computeBoundingBox();
+    tmp.copy(m.geometry.boundingBox).applyMatrix4(mm.multiplyMatrices(inv, m.matrixWorld)); b.union(tmp);
+  });
+  // keep it to the body: a little in from the extremes (mirrors, light cones)
+  b.min.y = Math.max(b.min.y, -1); b.max.y = Math.min(b.max.y, 2.4); b.min.x = Math.max(b.min.x, -3.2); b.max.x = Math.min(b.max.x, 3.2); b.min.z = Math.max(b.min.z, -1.3); b.max.z = Math.min(b.max.z, 1.3);
+  return b;
+}
+function aimTarget() {
+  camera.getWorldPosition(AIM.o); camera.getWorldDirection(AIM.d);
+  const wx = wxOf(FOOT.pos.x), wy = wyOf(FOOT.pos.z);
+  let best = null, bt = REACH;
+  const hit = (t, tg) => { if (t < bt) { bt = t; best = tg; } };
+  for (const s of LOOT.values()) {
+    const dd = Math.hypot(s.x - wx, s.y - wy);
+    if (s.kind === 'crate' || s.kind === 'barrel') { if (dd < 5) hit(raySphere(s.x - O.x, s.h + 0.42, -(s.y - O.y), 0.55), { kind: 'spot', spot: s }); }
+    else if (s.kind === 'wreck') { if (dd < 8 && s.ah != null) hit(rayBoxW(s.x, s.y, s.ah, s.c, s.s, 2.5, 1.0, 1.7), { kind: 'spot', spot: s }); }
+    else if (s.kind === 'pump' && s.pts && dd < 30) for (const p of s.pts) hit(rayBoxW(p[0], p[1], s.ah, 1, 0, 0.6, 0.6, 1.8), { kind: 'spot', spot: s });
+  }
+  for (const v of vehicles) if (v.ai && v.dead) hit(raySphere(v.pos.x, v.pos.y, v.pos.z, 1.7), { kind: 'spot', spot: { id: v.lootId, kind: 'raider' } });
+  for (const q of INV.drops) {
+    if (Math.hypot(q.x - wx, q.y - wy) > 5) continue;
+    const sz = CAT.get(q.inst.id).size;
+    hit(raySphere(q.x - O.x, q.h + sz[1] / 2, -(q.y - O.y), Math.max(0.25, Math.max(...sz) * 0.6)), { kind: 'drop', drop: q });
+  }
+  if (atTruck(7)) {
+    AIM.truckBox = AIM.truckBox || truckLocalBox();
+    AIM.inv.copy(truckModel.group.matrixWorld).invert();
+    AIM.ray.set(AIM.o, AIM.d).applyMatrix4(AIM.inv);
+    const p = AIM.ray.intersectBox(AIM.truckBox, _v1);
+    if (p) hit(AIM.ray.origin.distanceTo(p), { kind: 'truck' });
+  }
+  return best;
+}
+
+/* what right-click does right now: { key, label (hold to do), note (shown, nothing to do), need (s), info, run } */
 let waterProbe = null;
 function findInteraction() {
-  const P = focus(), wx = wxOf(P.x), wy = wyOf(P.z);
-  if (FOOT.on ? FOOT.fly : truck.speed > 1.5) return null;
-  let best = null, bd = 1e9;
-  for (const s of LOOT.values()) {
-    const d = Math.hypot(s.x - wx, s.y - wy);
-    if (d < s.r + 3 && d < bd && (s.h == null || Math.abs(P.y - s.h) < 2.2)) { bd = d; best = s; }
+  if (!FOOT.on || FOOT.fly) return null;   // from the cab: nothing (no looting, no refuelling)
+  const h = handInst(), hd = h ? CAT.get(h.id) : null, use = hd && hd.use ? hd.use.action : null;
+  const T = aimTarget();
+  if (T && T.kind === 'drop') return { key: 'd' + T.drop.inst.uid, label: 'Pick up the ' + itemName(T.drop.inst), need: 0.25, run: () => pickUp(T.drop) };
+  if (T && T.kind === 'spot') {
+    const s = T.spot, k = s.kind;
+    if (k === 'pump') {
+      const l = pumpStock(s);
+      if (use !== 'pour') return { key: s.id, note: l < 0.5 ? 'The pump is dry' : 'Hand pump: take a jerry can in hand to fill it' };
+      if (l < 0.5) return { key: s.id, note: 'The pump is dry' };
+      if (h.res > 19.5) return { key: s.id, note: 'The jerry can is full' };
+      return { key: s.id + 'p', label: 'Fill the jerry can at the pump', info: 'Can ' + Math.round(h.res) + ' / 20 L', need: 2.5, run: () => pumpFuel(s, h) };
+    }
+    const g = INV.loot.get(s.id);
+    if (use === 'pour' && (k === 'wreck' || k === 'raider') && h.res < 19.5 && lootGrid(s).fuel > 0.5)
+      return { key: s.id + 's', label: 'Siphon fuel into the jerry can', info: 'Can ' + Math.round(h.res) + ' / 20 L', need: 2.5,
+        run: () => { const gg = lootGrid(s), a = Math.min(gg.fuel, 20 - h.res); gg.fuel -= a; h.res += a; toast('Siphoned ' + Math.round(a) + ' L', '', 1800); invChanged(); } };
+    if (g && g.items.length === 0) return { key: s.id, note: 'Empty ' + LOOT_LABEL[k] };
+    return { key: s.id + 'o', label: (g ? 'Open the ' : 'Search the ') + LOOT_LABEL[k], need: 0.3, run: () => openLoot(s) };
   }
-  for (const v of vehicles) if (v.ai && v.dead) { const d = Math.hypot(wxOf(v.pos.x) - wx, wyOf(v.pos.z) - wy); if (d < 7) { best = { id: v.lootId, kind: 'raider' }; } }
-  // dropped items close by
-  let dr = null, dd = 1.7;
-  for (const q of INV.drops) { const d = Math.hypot(q.x - wx, q.y - wy); if (d < dd && Math.abs(q.h - P.y) < 2) { dd = d; dr = q; } }
-  if (dr) return { kind: 'pick', drop: dr, label: 'Pick up the ' + itemName(dr.inst), need: 0.2 };
-  const h = handInst();
-  // jerry can in hand at the truck: the filler cap
-  if (FOOT.on && h && h.id === 'jerry_can' && h.res > 0.1 && atTruck(3.5) && G.fuel < G.tank - 0.5) return { kind: 'pour', label: 'Pour into the tank (' + Math.round(h.res) + ' L)', need: 2 };
-  if (best) {
-    const k = best.kind;
-    if (k === 'pump') return INV.pumps.has(best.id) ? { kind: 'loot', spot: best, label: null, note: 'The pump is dry' } : { kind: 'pump', spot: best, label: 'Work the hand pump', need: 2.5 };
-    if (h && h.id === 'jerry_can' && (k === 'wreck' || k === 'raider') && h.res < 19.5 && lootGrid(best).fuel > 0.5) return { kind: 'siphon', spot: best, label: 'Siphon fuel into the jerry can', need: 2.5 };
-    const g = INV.loot.get(best.id);
-    if (g && g.items.length === 0) return { kind: 'loot', spot: best, label: null, note: 'Empty ' + LOOT_LABEL[k] };
-    return { kind: 'open', spot: best, label: (g ? 'Open the ' : 'Search the ') + LOOT_LABEL[k], need: 0.2 };
+  if (T && T.kind === 'truck') {
+    if (use === 'pour') {
+      const it = { key: 'tank', showFuel: true, info: 'Tank ' + Math.round(G.fuel) + ' / ' + G.tank + ' L · can ' + Math.round(h.res) + ' L' };
+      if (h.res < 0.1) it.note = 'The jerry can is empty';
+      else if (G.fuel > G.tank - 0.5) it.note = 'The tank is full';
+      else Object.assign(it, { label: 'Pour into the tank', need: 2, run: () => pourCan(h) });
+      return it;
+    }
+    if (use === 'repair' || use === 'patch') {
+      const sc = scrapCount(), it = { key: 'fix', showCond: true, info: 'Truck ' + Math.round(G.cond) + '%' + (use === 'repair' ? ' · scrap ×' + sc + ' in your backpack' : '') };
+      if (G.cond >= 99) it.note = 'The truck is in good shape';
+      else if (use === 'repair' && !sc) it.note = 'No scrap metal in your backpack';
+      else Object.assign(it, { label: use === 'patch' ? 'Patch it with duct tape (+10)' : 'Repair: bolt on a piece of scrap (+20)', need: use === 'patch' ? 2 : 3, run: () => repairTruck(h) });
+      return it;
+    }
+    return atTruck(4.5) ? { key: 'truck', note: 'X: get in' } : null;
   }
-  // water: lakes, ponds, rivers and streams (not the sea), at your feet or within ~6 m, and not far below you.
-  // Runs every frame while standing still: the probe is kept until you move 1 m.
+  // nothing in reach: water at your feet (lakes, ponds, rivers and streams, not the sea), then the item in your hand.
+  // The water probe runs while standing still and is kept until you move 1 m.
+  const P = FOOT.pos, wx = wxOf(P.x), wy = wyOf(P.z);
   if (!waterProbe || Math.hypot(wx - waterProbe.x, wy - waterProbe.y) > 1 || Math.abs(P.y - waterProbe.h) > 0.5) {
     let seen = null;
     for (const [ox, oy] of [[0, 0], [5, 0], [-5, 0], [0, 5], [0, -5], [4, 4], [-4, 4], [4, -4], [-4, -4]]) {
       const w = C.waterAt(wx + ox, wy + oy);
       if (w.lvl > -1e8 && P.y - w.lvl < 4) { seen = { cls: w.cls, live: w.live }; if (w.cls !== C.WAT.OCEAN) break; }
     }
+    if (seen === null && !(C.LIVE.on && C.waterAt(wx, wy).live)) {   // baked rivers only where there is no live water data
+      const reg = C.regionAt(wx, wy);
+      if (reg.ocean > 0.4 && Math.abs(P.y) < 8) seen = { cls: C.WAT.OCEAN };
+      else { const rv = C.gather(wx - 1, wy - 1, wx + 1, wy + 1, 70, 1, 1); if (rv.n && C.nearestSeg(rv, wx, wy, 60) >= 0 && P.y - C.NR.h < 6) seen = { cls: -1 }; }
+    }
     waterProbe = { x: wx, y: wy, h: P.y, seen };
   }
   const seen = waterProbe.seen;
-  if (seen && seen.cls === C.WAT.OCEAN) return { kind: 'sea', label: null, note: 'Sea water. Not drinkable.' };
-  if (seen) return { kind: 'water', label: 'Collect and boil water' };
-  if (seen === null && C.LIVE.on && C.waterAt(wx, wy).live) return null;   // live water data here: baked rivers do not count
-  const reg = C.regionAt(wx, wy);
-  if (reg.ocean > 0.4 && Math.abs(P.y) < 8) return { kind: 'sea', label: null, note: 'Sea water. Not drinkable.' };
-  const rv = C.gather(wx - 1, wy - 1, wx + 1, wy + 1, 70, 1, 1);
-  if (rv.n && C.nearestSeg(rv, wx, wy, 60) >= 0 && P.y - C.NR.h < 6) return { kind: 'water', label: 'Collect and boil water' };
+  if (seen && seen.cls === C.WAT.OCEAN) { if (!use) return { key: 'sea', note: 'Sea water. Not drinkable.' }; }
+  else if (seen) return { key: 'water', label: 'Collect and boil water', info: 'Drink your fill and fill your bottles', need: 3,
+    run: () => { G.water = Math.min(100, G.water + 30); const n = fillWater(INV_PLAYER()); toast('Boiled water. Drank your fill' + (n ? ' and filled ' + n + ' container' + (n > 1 ? 's' : '') : '') + '.'); } };
+  if (!h) return null;
+  const nm = hd.name.toLowerCase().replace(/\s*\(.*\)$/, '');
+  if (use === 'drink') return h.res > 0.01 ? { key: 'u' + h.uid, label: 'Drink the ' + nm, info: 'Water ' + Math.round(G.water) + '%', need: 1.2, run: () => { const f = I.findInst(INV_PLAYER(), h.uid); if (f) drinkBottle(h, f.c); } } : { key: 'u' + h.uid, note: 'The bottle is empty: fill it at a lake or river' };
+  if (use === 'eat') { const e = hd.consumables.cold || {}; return G.food >= 99 ? { key: 'u' + h.uid, note: 'You are not hungry' } : { key: 'u' + h.uid, label: 'Eat the ' + nm, info: fx(e.hunger || 0) + ' food · Food ' + Math.round(G.food) + '%', need: 1.5, run: () => eatItem(h) }; }
+  if (use === 'heal') return G.health >= 99.5 ? { key: 'u' + h.uid, note: 'You are not hurt' } : { key: 'u' + h.uid, label: 'Use the ' + nm, info: '+' + hd.consumables.health + ' health · Health ' + Math.round(G.health) + '%', need: Math.min(3, hd.consumables.overSec || 1.5), run: () => healItem(h) };
   return null;
 }
 function survival(dt) {
@@ -2700,14 +2829,18 @@ function survival(dt) {
   // fuel
   else if (G.fuel > 0) {
     G.fuel -= (0.00035 + truck.ctl.thr * (truck.rpm / 6000) * 0.0145 * (truck.boost ? 1.5 : 1)) * (1 + 0.15 * Math.min(1, INV.cargo / CSPEC.truck.heavyLoadKg)) * dt;  // power mode drinks a bit more
-    if (G.fuel <= 0) { G.fuel = 0; toast('Out of fuel. Pour in a jerry can (F) or search wrecks nearby.', 'warn', 6000); }
+    if (G.fuel <= 0) { G.fuel = 0; toast('Out of fuel. Take a jerry can in hand and hold right-click on the truck, or search wrecks nearby.', 'warn', 6000); }
   }
   truck.engineOn = G.fuel > 0 && G.cond > 0;
   truck.power = 0.55 + 0.45 * clamp(G.cond / 60, 0, 1);
-  // water
+  // water and food (gentle: a day and a bit for water, two days for food); health only drops while one is empty, and never to zero
   G.water = Math.max(0, G.water - gameSec * 100 / (1.3 * 86400));
+  G.food = Math.max(0, G.food - gameSec * 100 / (2 * 86400));
+  if (G.water <= 0 || G.food <= 0) G.health = Math.max(10, G.health - gameSec * 100 / 86400);
+  else if (G.water > 40 && G.food > 40) G.health = Math.min(100, G.health + gameSec * 100 / (1.5 * 86400));
   $('thirst').style.opacity = G.water < 12 ? (12 - G.water) / 12 : 0;
-  if (G.water < 15 && (G.thirstT -= dt) <= 0) { G.thirstT = 60; toast(G.water <= 0 ? 'You are badly dehydrated. Drink (B) or find water.' : 'You are thirsty. Drink with B.', 'warn', 4500); }
+  if (G.water < 15 && (G.thirstT -= dt) <= 0) { G.thirstT = 60; toast(G.water <= 0 ? 'You are badly dehydrated. Drink, or find water.' : 'You are thirsty. Take a water bottle in hand (1-5) and hold right-click.', 'warn', 4500); }
+  if (G.food < 12 && (G.hungerT -= dt) <= 0) { G.hungerT = 90; toast(G.food <= 0 ? 'You are starving. Eat something.' : 'You are hungry. Take food in hand (1-5) and hold right-click.', 'warn', 4500); }
   // impacts
   if (truck.impact > 6) { const dmg = G.god ? 0 : (truck.impact - 6) * 1.6; G.cond = Math.max(0, G.cond - dmg); audio.thump(truck.impact); if (dmg > 4) toast('Truck damaged', 'warn', 1500); }
   truck.impact = 0;
@@ -2718,17 +2851,6 @@ function survival(dt) {
   if (!lastT || Math.hypot(lastT[0] - wx, lastT[1] - wy) > 250) G.trail.push([Math.round(wx), Math.round(wy)]);
 }
 function useItems() {
-  if (pressed.has('KeyF')) {   // pour the fullest jerry can you can reach (at the truck)
-    const c = itemsOf(reach(), 'jerry_can').map((x) => x.inst).sort((a, b) => b.res - a.res)[0];
-    if (!atTruck(4)) toast('Walk to the truck first');
-    else if (!c || c.res < 0.1) toast('No fuel in any jerry can');
-    else pourCan(c);
-  }
-  if (pressed.has('KeyB')) {   // drink a bottle you carry (or one in the cab)
-    const b = itemsOf(FOOT.on ? INV_PLAYER() : [...INV_PLAYER(), ...INV_CAB()], 'water_bottle').find((x) => x.inst.res > 0.01);
-    if (!b) toast('No water left in your bottles'); else drinkBottle(b.inst, b.c);
-  }
-  if (pressed.has('KeyV')) repairTruck();
   if (pressed.has('KeyR')) {
     truck.axes();
     if (truck.up.y < 0.6 || truck.speed < 2) {
@@ -2739,28 +2861,23 @@ function useItems() {
   }
 }
 function interaction(dt) {
-  const it = findInteraction();
-  const pr = $('prompt');
+  const it = !INVMODE ? findInteraction() : null;
+  AIM.it = it;
+  const pr = $('prompt'), xh = $('xhair');
+  xh.classList.toggle('hide', !FOOT.on || FOOT.fly || !!INVMODE);
+  xh.classList.toggle('on', !!(it && it.label));
   if (!it || (!it.label && !it.note)) { pr.classList.add('hide'); G.interactT = 0; G.interact = null; return; }
   pr.classList.remove('hide');
-  if (!it.label) { $('ptext').textContent = it.note || 'Nothing left here'; pr.querySelector('kbd').style.display = 'none'; return; }
+  $('pinfo').textContent = it.info || '';
+  if (!it.label) { $('ptext').textContent = it.note; pr.querySelector('kbd').style.display = 'none'; $('prog').style.width = '0%'; G.interactT = 0; return; }
   pr.querySelector('kbd').style.display = '';
   $('ptext').textContent = it.label;
-  const holding = keys.has('KeyE') || keys.has('PadE');
-  const key = it.spot ? it.spot.id + it.kind : it.drop ? 'd' + it.drop.inst.uid : it.kind;
-  if (G.interact !== key) { G.interact = key; G.interactT = 0; }
+  const holding = keys.has('Mouse2') || keys.has('PadUse');
+  if (G.interact !== it.key) { G.interact = it.key; G.interactT = 0; }
   G.interactT = holding ? G.interactT + dt : Math.max(0, G.interactT - dt * 2);
-  const need = it.need || (it.kind === 'water' ? 3 : 1.3);
-  $('prog').style.width = (G.interactT / need * 100) + '%';
-  if (G.interactT >= need) {
-    G.interactT = 0;
-    if (it.kind === 'water') { G.water = Math.min(100, G.water + 30); const n = fillWater(INV_PLAYER()); toast('Boiled water. Drank your fill' + (n ? ' and filled ' + n + ' container' + (n > 1 ? 's' : '') : '') + '.'); }
-    else if (it.kind === 'open') openLoot(it.spot);
-    else if (it.kind === 'pick') pickUp(it.drop);
-    else if (it.kind === 'pump') pumpFuel(it.spot);
-    else if (it.kind === 'pour') pourCan(handInst());
-    else if (it.kind === 'siphon') { const g = lootGrid(it.spot), h = handInst(), a = Math.min(g.fuel, 20 - h.res); g.fuel -= a; h.res += a; toast('Siphoned ' + Math.round(a) + ' L'); invChanged(); }
-  }
+  const need = it.need || 1.3;
+  $('prog').style.width = Math.min(100, G.interactT / need * 100) + '%';
+  if (G.interactT >= need) { G.interactT = 0; it.run(); }
 }
 
 /* ---------------- raiders ---------------- */
@@ -2853,6 +2970,10 @@ function updateHUD(dt) {
   $('god').classList.toggle('hide', !G.god);
   const meter = (id, v, max, txt) => { const el = $(id); el.querySelector('i').style.width = clamp(v / max * 100, 0, 100) + '%'; el.querySelector('span').textContent = txt; el.classList.toggle('low', v / max < 0.18); };
   meter('mfuel', G.fuel, G.tank, Math.round(G.fuel) + ' L'); meter('mwater', G.water, 100, Math.round(G.water) + '%'); meter('mcond', G.cond, 100, Math.round(G.cond) + '%');
+  meter('mfood', G.food, 100, Math.round(G.food) + '%'); meter('mhealth', G.health, 100, Math.round(G.health) + '%');
+  // the truck's meters show in the cab; outside only while you look at it with a jerry can (fuel) or a wrench (structure)
+  $('mfuel').classList.toggle('hide', FOOT.on && !(AIM.it && AIM.it.showFuel)); $('mcond').classList.toggle('hide', FOOT.on && !(AIM.it && AIM.it.showCond));
+  $('mhealth').classList.toggle('hide', G.health > 99.5);
   if (INV.dirty || frameN % 20 === 0) drawHotbar();
   const hh = Math.floor(G.time), mm = Math.floor((G.time - hh) * 60);
   $('clock').innerHTML = `<b>${((hh + 11) % 12 + 1)}:${String(mm).padStart(2, '0')} ${hh < 12 ? 'am' : 'pm'}</b>Day ${G.day} · ${G.weather.kind}`;
@@ -3356,12 +3477,12 @@ function buildTitle(save) {
 }
 function newGame() {
   newInventory();
-  Object.assign(G, { fuel: 55, water: 85, cond: 100, time: 7.4, day: 1, odo: 0, states: new Set(), trail: [], waypoint: null, raiderT: 90 });
+  Object.assign(G, { fuel: 55, water: 85, food: 80, health: 100, cond: 100, time: 7.4, day: 1, odo: 0, states: new Set(), trail: [], waypoint: null, raiderT: 90 });
   looted = new Set(); truck.parked = false;
 }
 function restore(s) {
   loadInv(store.get('inv', null));
-  Object.assign(G, { fuel: s.fuel, water: s.water, cond: s.cond, time: s.time, day: s.day, odo: s.odo, states: new Set(s.states || []), waypoint: s.wp || null });
+  Object.assign(G, { fuel: s.fuel, water: s.water, food: s.food ?? 80, health: s.health ?? 100, cond: s.cond, time: s.time, day: s.day, odo: s.odo, states: new Set(s.states || []), waypoint: s.wp || null });
   audio.station = s.station || 0; truck.parked = !!s.parked;
   startAt(s.wx, s.wy, true, s.yaw, s.h);
 }
@@ -3480,7 +3601,7 @@ $('qmRoad').onclick = () => {
   toast(FOOT.on ? `Truck on the nearest road, ${near} away` : 'On the nearest road', '', 1800);
 };
 $('qmRefill').onclick = () => {   // dev: top up the meters, fill every can, jug and bottle, a few spares in the bed
-  G.fuel = G.tank; G.water = 100; G.cond = 100; truck.engineOn = true;
+  G.fuel = G.tank; G.water = 100; G.food = 100; G.health = 100; G.cond = 100; truck.engineOn = true;
   for (const c of [...INV_PLAYER(), ...INV_CAB(), ...INV_EXT()]) for (const o of I.listItems(c)) { const d = CAT.get(o.id); if (d.resource) o.res = d.resource.max; }
   for (const [id, n] of [['water_bottle', 2], ['scrap_metal', 3], ['batteries', 2]]) I.insert(CAT, INV.bags.bed, I.makeItem(CAT, id, n));
   invChanged(); toast('Topped up', '', 1200);
@@ -3536,7 +3657,7 @@ function frame(now) {
   dynRes(raw);
   frameN++;
   U.uTime.value += dt;
-  if (INVMODE && (pressed.has('Escape') || pressed.has('Tab') || G.state !== 'drive' || G.paused)) { closeInv(); pressed.delete('Escape'); pressed.delete('Tab'); }
+  if (INVMODE && (pressed.has('Escape') || pressed.has('Tab') || pressed.has('KeyE') || G.state !== 'drive' || G.paused)) { closeInv(); pressed.delete('Escape'); pressed.delete('Tab'); pressed.delete('KeyE'); }
   if (pressed.has('Escape') && (G.state === 'drive' || G.paused)) setPause(!G.paused);
   if (pressed.has('KeyM') && (G.state === 'drive' || G.state === 'map') && !G.paused) openMap(G.state === 'drive');
   if (G.state === 'map') { if (pressed.has('Equal') || pressed.has('NumpadAdd')) mapZoomBy(1); if (pressed.has('Minus') || pressed.has('NumpadSubtract')) mapZoomBy(-1); }
@@ -3553,10 +3674,10 @@ function frame(now) {
     if (moving && (FOOT.on || INVMODE === 'loot')) closeInv();
     else { invUI.update(dt); for (const k of [...pressed]) if (!k.startsWith('Key') || 'WASD'.indexOf(k[3]) < 0) pressed.delete(k); }
   }
-  if (G.state === 'drive' && !G.paused && !INVMODE && pressed.has('Tab')) openInv(FOOT.on ? (atTruck(4.5) ? 'truck' : 'self') : 'cab');
+  if (G.state === 'drive' && !G.paused && !INVMODE && (pressed.has('KeyE') || pressed.has('Tab'))) openInv(FOOT.on ? (atTruck(4.5) ? 'truck' : 'self') : 'cab');
   if (G.state === 'drive' && !G.paused && !INVMODE) for (let k = 1; k <= 5; k++) if (pressed.has('Digit' + k)) {
     const u = INV.hot.binds[k - 1], f = u != null ? I.findInst(INV_PLAYER(), u) : null;
-    if (!f) toast('Hotbar slot ' + k + ' is empty (Tab: drag an item onto it)', '', 2000);
+    if (!f) toast('Hotbar slot ' + k + ' is empty (E: drag an item onto it)', '', 2000);
     else { INV.hot.hand = INV.hot.hand === u ? null : u; INV.dirty = true; toast(INV.hot.hand === u ? itemName(f.inst) + ' in hand' : 'Hands empty', '', 1200); }
   }
   if (G.state === 'drive' && !G.paused) {
@@ -3564,7 +3685,7 @@ function frame(now) {
     if (flashOn) {   // the flashlight runs on its batteries: about 2 game hours per set
       const f = flashlightInst();
       if (!f || !FOOT.on) flashOn = false;
-      else { f.res = Math.max(0, f.res - dt * SET.time / 3600); if (frameN % 30 === 0) INV.dirty = true; if (f.res <= 0) { flashOn = false; toast('The flashlight died. Put in new batteries (Tab).', 'warn', 3500); } }
+      else { f.res = Math.max(0, f.res - dt * SET.time / 3600); if (frameN % 30 === 0) INV.dirty = true; if (f.res <= 0) { flashOn = false; toast('The flashlight died. Put in new batteries (E).', 'warn', 3500); } }
     }
     if (pressed.has('KeyC') && !FOOT.on) { camMode = (camMode + 1) % 5; cineT = 0; toast(['Chase camera', 'Far chase camera', 'Cab camera', 'Hood camera', 'Roadside camera'][camMode], '', 1200); }
     if (pressed.has('KeyI') && !FOOT.on) { truckModel.wash(); toast('Washer and wipers', '', 1200); }
@@ -3572,7 +3693,7 @@ function frame(now) {
       if (!FOOT.on) lightsOn = !lightsOn;
       else if (flashOn) { flashOn = false; toast('Flashlight off', '', 1000); }
       else if (flashlightInst()) { flashOn = true; toast('Flashlight on', '', 1000); }
-      else toast(itemsOf(INV_PLAYER(), 'flashlight').length ? 'The flashlight is dead. Put in batteries (Tab).' : 'No flashlight in your backpack', 'warn', 2500);
+      else toast(itemsOf(INV_PLAYER(), 'flashlight').length ? 'The flashlight is dead. Put in batteries (E).' : 'No flashlight in your backpack', 'warn', 2500);
     }
     if (pressed.has('KeyQ') && !FOOT.on) { truck.boost = !truck.boost; toast(truck.boost ? 'Power mode on' : 'Power mode off', '', 1400); }
     if (pressed.has('KeyX')) toggleFoot();
@@ -3727,7 +3848,7 @@ function frame(now) {
     }
     $('loading').classList.add('hide');
     buildTitle(store.get('save', null));
-    window.__dl = { openMap, mapView, drawMap, MT, mapCenter, setMapStyle, parseCoords, raid: () => spawnRaider(), frameSim: (secs) => { for (let i = 0; i < secs * 30; i++) { updateRaiders(1 / 30); for (let k = 0; k < 4; k++) { for (const v of vehicles) v.step(FIXED); for (const v of vehicles) if (v.ai) { collideObstacles(v); collideCars(truck, v); } } } return vehicles.map(v => v.ai ? [+v.pos.distanceTo(truck.pos).toFixed(1), +v.speed.toFixed(1), v.hp, !!v.dead] : 'truck'); }, snap: () => { camInit = false; for (let i = 0; i < 90; i++) updateCamera(1 / 30, truck); lodDirty = true; lodUpdate(); }, sim: (secs, ctl) => { const out = []; const n = Math.round(secs / FIXED); for (let i = 0; i < n; i++) { const wx = wxOf(truck.pos.x), wy = wyOf(truck.pos.z); refreshCarRoads(wx, wy); if (i % 60 === 0) { truck.surfCache = C.surfaceAt(wx, wy, truck.pos.y); lodUpdate(); } if (i % 6 === 0) truck.waterY = C.waterAt(wx, wy).lvl; truck.ctl = Object.assign({ thr: 0, brk: 0, steer: 0, hb: 0 }, typeof ctl === 'function' ? ctl(i * FIXED, truck) : ctl); truck.step(FIXED); collideObstacles(truck); if (Math.abs(truck.pos.x) > 2500 || Math.abs(truck.pos.z) > 2500) rebase(Math.round(wxOf(truck.pos.x) / 1000) * 1000, Math.round(wyOf(truck.pos.z) / 1000) * 1000); if (i % 120 === 0) out.push([+(i * FIXED).toFixed(1), +truck.speed.toFixed(1), truck.gear, Math.round(truck.rpm), +truck.up.y.toFixed(2), GQ.road ? 1 : 0, +(truck.pos.y - ground(truck.pos.x, truck.pos.z).h).toFixed(2)]); } return out; }, G, truck, C, NODES, scene, renderer, camera, startAt, STARTS, U, vehicles, setCam: (m) => { camMode = m; }, setView: (yaw, pitch, dist) => { camYaw = yaw; camPitch = pitch; if (dist) camDist = dist; lookIdle = -1e9; }, truckModel, cabView, PAINTS, ground, wxOf, wyOf, region: () => region, sunVector, FOOT, updateFoot, toggleFoot, toggleFly, keys, pressed, findInteraction, OBST, WEATHERS, roomAt, setFlash: (v) => { flashOn = !!v; }, INV, CAT, invOpen: (m, g) => openInv(m, g), invClose: () => closeInv(), packInv, loadInv, lootGrid, openLoot, dropItem, skyNow: () => { updateAtmosphere(0); updateSkyCube(true); updateEnv(true); }, postMat, frameRender: () => { updateSkyCube(false); renderFrame(); } };
+    window.__dl = { openMap, mapView, drawMap, MT, mapCenter, setMapStyle, parseCoords, raid: () => spawnRaider(), frameSim: (secs) => { for (let i = 0; i < secs * 30; i++) { updateRaiders(1 / 30); for (let k = 0; k < 4; k++) { for (const v of vehicles) v.step(FIXED); for (const v of vehicles) if (v.ai) { collideObstacles(v); collideCars(truck, v); } } } return vehicles.map(v => v.ai ? [+v.pos.distanceTo(truck.pos).toFixed(1), +v.speed.toFixed(1), v.hp, !!v.dead] : 'truck'); }, snap: () => { camInit = false; for (let i = 0; i < 90; i++) updateCamera(1 / 30, truck); lodDirty = true; lodUpdate(); }, sim: (secs, ctl) => { const out = []; const n = Math.round(secs / FIXED); for (let i = 0; i < n; i++) { const wx = wxOf(truck.pos.x), wy = wyOf(truck.pos.z); refreshCarRoads(wx, wy); if (i % 60 === 0) { truck.surfCache = C.surfaceAt(wx, wy, truck.pos.y); lodUpdate(); } if (i % 6 === 0) truck.waterY = C.waterAt(wx, wy).lvl; truck.ctl = Object.assign({ thr: 0, brk: 0, steer: 0, hb: 0 }, typeof ctl === 'function' ? ctl(i * FIXED, truck) : ctl); truck.step(FIXED); collideObstacles(truck); if (Math.abs(truck.pos.x) > 2500 || Math.abs(truck.pos.z) > 2500) rebase(Math.round(wxOf(truck.pos.x) / 1000) * 1000, Math.round(wyOf(truck.pos.z) / 1000) * 1000); if (i % 120 === 0) out.push([+(i * FIXED).toFixed(1), +truck.speed.toFixed(1), truck.gear, Math.round(truck.rpm), +truck.up.y.toFixed(2), GQ.road ? 1 : 0, +(truck.pos.y - ground(truck.pos.x, truck.pos.z).h).toFixed(2)]); } return out; }, G, truck, C, NODES, scene, renderer, camera, startAt, STARTS, U, vehicles, setCam: (m) => { camMode = m; }, setView: (yaw, pitch, dist) => { camYaw = yaw; camPitch = pitch; if (dist) camDist = dist; lookIdle = -1e9; }, truckModel, cabView, PAINTS, ground, wxOf, wyOf, region: () => region, sunVector, FOOT, updateFoot, toggleFoot, toggleFly, keys, pressed, findInteraction, OBST, WEATHERS, roomAt, setFlash: (v) => { flashOn = !!v; }, INV, O, ICONS, MODELS, AIM, aimTarget, eatItem, CAT, invOpen: (m, g) => openInv(m, g), invClose: () => closeInv(), packInv, loadInv, lootGrid, openLoot, dropItem, skyNow: () => { updateAtmosphere(0); updateSkyCube(true); updateEnv(true); }, postMat, frameRender: () => { updateSkyCube(false); renderFrame(); } };
     requestAnimationFrame(frame);
   } catch (e) {
     console.error(e);

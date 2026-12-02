@@ -6,8 +6,10 @@
    Mouse: drag to move (green cells: fits, red: does not), R rotates while
    dragging, drop on a matching stack to merge, Shift-drag splits a stack,
    Ctrl-click moves an item to the other column, right-click opens the
-   item menu, drop on a hotbar slot to bind it (the item stays where it is).
-   Items without a model show a purple-black checker (the placeholder look).
+   item menu, drop on a hotbar slot to bind it (the item stays where it is),
+   drop outside the panels to drop it on the ground.
+   Items show their model icon (o.icon(id), drawn for rot 0); items without
+   a model show a purple-black checker (the placeholder look).
    ===================================================================== */
 import * as I from './inventory.js';
 
@@ -20,15 +22,25 @@ export function createInvUI(o) {
 
   root.innerHTML = '';
   const panel = el('div', 'ivp', root), colL = el('div', 'ivcol', panel), colR = el('div', 'ivcol', panel);
-  const foot = el('div', 'ivfoot', root, 'Drag to move · R rotate · Shift-drag split · Ctrl-click move across · right-click for actions · 1-5 over an item: hotbar · Tab or Esc closes');
+  const foot = el('div', 'ivfoot', root, 'Drag to move · drag out to drop · R rotate · Shift-drag split · Ctrl-click move across · right-click for actions · 1-5 over an item: hotbar · E or Esc closes');
   const ghost = el('div', 'it ghost', root); ghost.style.display = 'none';
   const hl = el('div', 'ivhl', root); hl.style.display = 'none';
   root.addEventListener('contextmenu', (e) => e.preventDefault());
 
   const short = (d) => d.name.replace(/\s*\(.*\)$/, '');
-  function itemDiv(inst, w, h, parent) {
-    const d = cat.get(inst.id), e = el('div', 'it' + (inst.found ? '' : ' hid') + (d.model ? '' : ' nomodel'), parent);
+  function itemDiv(inst, w, h, parent, rot = inst.rot, slot = false) {
+    const d = cat.get(inst.id), icon = o.icon ? o.icon(inst.id) : null;
+    const e = el('div', 'it' + (inst.found ? '' : ' hid') + (icon ? ' ic' + (w * h === 1 ? ' sm' : '') : ' nomodel'), parent);
     e.style.width = w * CS - 4 + 'px'; e.style.height = h * CS - 4 + 'px';
+    if (icon && inst.found) {   // the icon is drawn upright (gridW x gridH); turned items turn it 90 degrees
+      const im = el('img', slot ? 'fit' : '', e); im.src = icon; im.draggable = false;
+      if (!slot) {
+        const iw = d.gridW * CS - 4, ih = d.gridH * CS - 4;
+        im.style.width = iw + 'px'; im.style.height = ih + 'px';
+        im.style.left = ((w * CS - 4) - iw) / 2 + 'px'; im.style.top = ((h * CS - 4) - ih) / 2 + 'px';
+        if (rot) im.style.transform = 'rotate(90deg)';
+      }
+    }
     if (inst.found) {
       el('span', 'nm', e, short(d));
       if (inst.n > 1) el('b', 'ct', e, '×' + inst.n);
@@ -53,7 +65,7 @@ export function createInvUI(o) {
       const row = el('div', 'ivs', box);
       c.items.forEach((inst, i) => {
         const s = el('div', 'slot', row); s._cont = c; s._slot = i;
-        if (inst) { const e = itemDiv(inst, 2, 2, s); e._cont = c; e.style.left = '2px'; e.style.top = '2px'; }
+        if (inst) { const e = itemDiv(inst, 2, 2, s, 0, true); e._cont = c; e.style.left = '2px'; e.style.top = '2px'; }
         else el('span', 'sl', s, c.tag.replace('_', ' '));
       });
     }
@@ -109,7 +121,7 @@ export function createInvUI(o) {
   }
   function setGhost() {
     const [w, h] = I.dims(cat, held.inst, held.rot);
-    ghost.innerHTML = ''; const e = itemDiv(held.inst, w, h, ghost); e.style.position = 'static';
+    ghost.innerHTML = ''; const e = itemDiv(held.inst, w, h, ghost, held.rot); e.style.position = 'static';
     ghost.style.display = ''; ghost.style.width = w * CS + 'px'; ghost.style.height = h * CS + 'px';
   }
   function moveGhost(x, y) { const [w, h] = I.dims(cat, held.inst, held.rot); ghost.style.left = x - w * CS / 2 + 'px'; ghost.style.top = y - h * CS / 2 + 'px'; }
@@ -131,20 +143,22 @@ export function createInvUI(o) {
     root.setPointerCapture(e.pointerId);
   });
   root.addEventListener('pointermove', (e) => {
-    if (held) { moveGhost(e.clientX, e.clientY); showHl(target(e.clientX, e.clientY)); return; }
+    if (held) { moveGhost(e.clientX, e.clientY); const t = target(e.clientX, e.clientY); showHl(t); ghost.classList.toggle('out', !t && outside(e.clientX, e.clientY)); return; }
     const ie = e.target.closest('.it'); hoverInst = ie && ie._inst && ie._inst.found ? ie._inst : null;
     showTip(hoverInst, e.clientX, e.clientY);
   });
   root.addEventListener('pointerup', (e) => {
     if (!held) return;
-    const t = target(e.clientX, e.clientY), h = held; held = null; ghost.style.display = 'none'; hl.style.display = 'none';
+    const t = target(e.clientX, e.clientY), h = held; held = null; ghost.style.display = 'none'; ghost.classList.remove('out'); hl.style.display = 'none';
     let res = null;
+    if (!t && outside(e.clientX, e.clientY)) { o.drop(h.inst); draw(); o.changed(); return; }   // dragged out of the panels: on the ground
     if (t && t.hot != null) { const uid = h.split ? h.split.uid : h.inst.uid; returnHeld(h); draw(); o.bind(t.hot, uid); return; }   // a pointer: the item goes back first
     else if (t && t.cont && t.cont.kind === 'slots') res = I.placeAt(cat, t.cont, h.inst, t.slot, 0, 0);
     else if (t && t.cont) { const [x, y] = cellFor(t, h.inst, h.rot); res = I.placeAt(cat, t.cont, h.inst, x, y, h.rot); }
     if (res === 'partial' || !res) returnHeld(h);
     draw(); o.changed();
   });
+  const outside = (x, y) => !document.elementsFromPoint(x, y).some((q) => q.classList && (q.classList.contains('ivp') || q.classList.contains('ivm') || q.classList.contains('ivfoot')));
   function returnHeld(h) {   // back where it came from (or merged back into the stack it was split from)
     if (h.inst.n <= 0) return;
     if (h.split) { h.split.n += h.inst.n; return; }

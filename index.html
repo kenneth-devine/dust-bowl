@@ -180,6 +180,17 @@ body.invopen #hud{visibility:hidden}
 @keyframes ivspin{to{transform:rotate(1turn)}}
 .ghost{position:fixed;pointer-events:none;z-index:40;opacity:.85}
 .ghost .it{position:static}
+.it.ic{background:#2c2f33}
+.it img{position:absolute;pointer-events:none;user-select:none}
+.it img.fit{left:0;top:0;width:100%;height:100%;object-fit:contain}
+.it.ic.sm .nm{display:none}
+.it.ic .nm{background:linear-gradient(rgba(0,0,0,.72),rgba(0,0,0,0));padding-bottom:6px}
+.ghost.out .it{box-shadow:inset 0 0 0 2px #e05a4a}
+.ghost.out::after{content:'Drop';position:absolute;left:50%;top:100%;transform:translateX(-50%);margin-top:4px;font-size:12px;background:#e05a4a;color:#fff;padding:1px 6px;border-radius:3px}
+#xhair{position:absolute;left:50%;top:50%;width:4px;height:4px;margin:-2px 0 0 -2px;border-radius:50%;background:#fff;box-shadow:0 0 0 1px rgba(0,0,0,.55);opacity:.8;pointer-events:none;transition:transform .12s}
+#xhair.on{transform:scale(1.6);background:#e8a33a;opacity:1}
+#prompt small{display:block;font-size:12px;color:var(--dim);margin-top:2px}
+#hot .hb img{position:absolute;right:2px;bottom:2px;height:30px;max-width:40px;object-fit:contain;opacity:.9;pointer-events:none}
 .ivhl{position:fixed;pointer-events:none;z-index:39;border-radius:3px}
 .ivhl.ok{background:rgba(60,200,90,.32);outline:2px solid #4c4}
 .ivhl.no{background:rgba(220,50,40,.32);outline:2px solid #d44}
@@ -226,7 +237,8 @@ body.invopen #hud{visibility:hidden}
   </div>
   <div id="raider" class="hide">VEHICLE BEHIND YOU</div>
   <div id="toasts"></div>
-  <div id="prompt" class="hide"><kbd>E</kbd><span id="ptext"></span><i id="prog"></i></div>
+  <div id="xhair" class="hide"></div>
+  <div id="prompt" class="hide"><kbd>Hold right-click</kbd><span><span id="ptext"></span><small id="pinfo"></small></span><i id="prog"></i></div>
   <div class="bl">
     <div id="spd">0</div>
     <div class="spdu"><span id="gear">N</span><span id="unit">mph</span><span id="pow" class="hide">POWER</span><span id="park" class="hide">BRAKE</span><div id="rpm"><i></i></div></div>
@@ -235,6 +247,8 @@ body.invopen #hud{visibility:hidden}
     <div class="meter" id="mfuel"><b>Fuel</b><div class="bar"><i></i></div><span></span></div>
     <div class="meter" id="mwater"><b>Water</b><div class="bar"><i></i></div><span></span></div>
     <div class="meter" id="mcond"><b>Truck</b><div class="bar"><i></i></div><span></span></div>
+    <div class="meter" id="mfood"><b>Food</b><div class="bar"><i></i></div><span></span></div>
+    <div class="meter hide" id="mhealth"><b>Health</b><div class="bar"><i></i></div><span></span></div>
   </div>
   <div id="hot"></div>
 </div>
@@ -317,14 +331,11 @@ body.invopen #hud{visibility:hidden}
         <kbd>Space</kbd><span>Handbrake, for drifts</span>
         <kbd>H</kbd><span>Parking brake on / off (holds the truck on slopes when you get out; throttle releases it)</span>
         <kbd>Q</kbd><span>Power mode: much more torque, for straights and steep climbs</span>
-        <kbd>X</kbd><span>Get out and explore on foot (Shift runs, Space jumps, E searches, L flashlight); walk into buildings through their doors; X again by the truck to get in</span>
+        <kbd>X</kbd><span>Get out and explore on foot (Shift runs, Space jumps, right-click uses, L flashlight); walk into buildings through their doors; X again by the truck to get in</span>
         <kbd>Z</kbd><span>Fly (noclip): mouse wheel sets the speed, Space up, Ctrl down, Z again to land</span>
-        <kbd>E</kbd><span>Search crates, barrels, wrecks (items show up one by one), pick things up, work pumps, collect water; with a jerry can in hand: pour into the tank, siphon wrecks, fill at pumps</span>
-        <kbd>Tab</kbd><span>Inventory: backpack and hotbar; in the cab also the glovebox, passenger seat and gun rack; next to the truck the bed and racks</span>
-        <kbd>1-5</kbd><span>Hotbar: take that item in hand (again: put it away)</span>
-        <kbd>F</kbd><span>Pour a jerry can into the tank</span>
-        <kbd>B</kbd><span>Drink a bottle of water</span>
-        <kbd>V</kbd><span>Repair the truck: scrap with a toolkit (+20), or duct tape (+10)</span>
+        <kbd>Right-click</kbd><span>On foot, hold it on what you look at (the dot in the middle): search crates, barrels and wrecks, pick things up, work pumps, collect water. With an item in hand: eat, drink or use it; jerry can: fill it at a pump, siphon a wreck, or pour it into the truck's tank; wrench: repair the truck with scrap from your backpack</span>
+        <kbd>E</kbd><span>Inventory: backpack and hotbar; in the cab also the glovebox, passenger seat and gun rack; next to the truck the bed and racks. Drag an item out of the panels to drop it</span>
+        <kbd>1-5</kbd><span>Take a hotbar item in hand (again: put it away)</span>
         <kbd>R</kbd><span>Put the truck back on its wheels</span>
         <kbd>C</kbd><span>Camera: chase, far, cab, hood, roadside</span>
         <kbd>I</kbd><span>Washer and wipers (they run by themselves in rain)</span>

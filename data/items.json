@@ -174,10 +174,31 @@
     0.22
    ],
    "model": null,
+   "notes": "Spare tools for bigger jobs (tyres, engine) later; the wrench does field repairs",
+   "needs": "bigger repairs"
+  },
+  {
+   "id": "wrench",
+   "name": "Wrench",
+   "category": "tool",
+   "gridW": 1,
+   "gridH": 2,
+   "maxStack": 1,
+   "weightKg": 0.4,
+   "mountTags": [
+    "tool_mount"
+   ],
+   "searchTimeSec": 0.9,
+   "size": [
+    0.228,
+    0.015,
+    0.052
+   ],
+   "model": null,
    "use": {
     "action": "repair"
    },
-   "notes": "Needed (in reach) to repair the truck with scrap; not used up"
+   "notes": "In hand, look at the truck: shows its Structure; hold right-click to bolt on scrap from your backpack (+20 each)"
   },
   {
    "id": "scrap_metal",
@@ -190,16 +211,13 @@
    "mountTags": [],
    "searchTimeSec": 0.9,
    "size": [
-    0.4,
-    0.05,
-    0.25
+    0.325,
+    0.101,
+    0.272
    ],
-   "model": null,
-   "use": {
-    "action": "repair"
-   },
+   "model": "models/items/scrap_metal.glb",
    "repair": 20,
-   "notes": "Used up in a repair: +20 Structure per piece (needs a toolkit)"
+   "notes": "Repair material: hold right-click at the truck with a wrench in hand (+20 Structure per piece, from your backpack)"
   },
   {
    "id": "jerry_can",
@@ -215,10 +233,10 @@
    "searchTimeSec": 1.3,
    "size": [
     0.35,
-    0.47,
+    0.469,
     0.17
    ],
-   "model": null,
+   "model": "models/items/jerry_can.glb",
    "resource": {
     "type": "fuel",
     "max": 20,
@@ -447,7 +465,7 @@
     "action": "patch"
    },
    "repair": 10,
-   "notes": "Emergency patch: +10 Structure without a toolkit; single use"
+   "notes": "Take in hand, hold right-click at the truck: +10 Structure (used up)"
   },
   {
    "id": "spare_tyre",
@@ -853,11 +871,11 @@
    "mountTags": [],
    "searchTimeSec": 0.8,
    "size": [
-    0.035,
-    0.015,
-    0.12
+    0.148,
+    0.033,
+    0.056
    ],
-   "model": null,
+   "model": "models/items/granola_bar.glb",
    "consumables": {
     "cold": {
      "hunger": 8
@@ -865,8 +883,10 @@
     "cooked": null,
     "cookable": false
    },
-   "needs": "hunger",
-   "notes": "Fast road snack"
+   "notes": "Fast road snack",
+   "use": {
+    "action": "eat"
+   }
   },
   {
    "id": "crackers",
@@ -892,8 +912,10 @@
     "cooked": null,
     "cookable": false
    },
-   "needs": "hunger",
-   "notes": ""
+   "notes": "",
+   "use": {
+    "action": "eat"
+   }
   },
   {
    "id": "canned_tuna",
@@ -923,8 +945,10 @@
     },
     "cookable": true
    },
-   "needs": "hunger",
-   "notes": "Compact space-saver"
+   "notes": "Compact space-saver",
+   "use": {
+    "action": "eat"
+   }
   },
   {
    "id": "canned_beans",
@@ -952,8 +976,10 @@
     },
     "cookable": true
    },
-   "needs": "hunger",
-   "notes": "Chili ingredient"
+   "notes": "Chili ingredient",
+   "use": {
+    "action": "eat"
+   }
   },
   {
    "id": "canned_vegetables",
@@ -983,8 +1009,10 @@
     },
     "cookable": true
    },
-   "needs": "hunger",
-   "notes": "Stew / Hobo soup ingredient"
+   "notes": "Stew / Hobo soup ingredient",
+   "use": {
+    "action": "eat"
+   }
   },
   {
    "id": "canned_meat",
@@ -1014,8 +1042,10 @@
     },
     "cookable": true
    },
-   "needs": "hunger",
-   "notes": "Chili / Stew ingredient"
+   "notes": "Chili / Stew ingredient",
+   "use": {
+    "action": "eat"
+   }
   },
   {
    "id": "canned_soup",
@@ -1045,8 +1075,10 @@
     },
     "cookable": true
    },
-   "needs": "hunger",
-   "notes": "Hobo soup ingredient"
+   "notes": "Hobo soup ingredient",
+   "use": {
+    "action": "eat"
+   }
   },
   {
    "id": "canned_peaches",
@@ -1072,8 +1104,10 @@
     "cooked": null,
     "cookable": false
    },
-   "needs": "hunger",
-   "notes": "Eat cold only"
+   "notes": "Eat cold only",
+   "use": {
+    "action": "eat"
+   }
   },
   {
    "id": "coffee_tin",
@@ -1111,17 +1145,19 @@
    "mountTags": [],
    "searchTimeSec": 0.8,
    "size": [
-    0.06,
-    0.04,
-    0.06
+    0.062,
+    0.101,
+    0.064
    ],
-   "model": null,
+   "model": "models/items/bandage.glb",
    "consumables": {
     "health": 15,
     "overSec": 5
    },
-   "needs": "health",
-   "notes": "+15 Health over 5 s; stops bleeding"
+   "notes": "+15 Health over 5 s; stops bleeding",
+   "use": {
+    "action": "heal"
+   }
   },
   {
    "id": "painkillers",
@@ -1142,8 +1178,10 @@
    "consumables": {
     "health": 10
    },
-   "needs": "health",
-   "notes": "+10 Health; pauses fatigue effects for 1 game hour"
+   "notes": "+10 Health; pauses fatigue effects for 1 game hour",
+   "use": {
+    "action": "heal"
+   }
   },
   {
    "id": "first_aid_kit",
@@ -1165,8 +1203,10 @@
     "health": 50,
     "overSec": 10
    },
-   "needs": "health",
-   "notes": "+50 Health over 10 s"
+   "notes": "+50 Health over 10 s",
+   "use": {
+    "action": "heal"
+   }
   }
  ],
  "recipes": [

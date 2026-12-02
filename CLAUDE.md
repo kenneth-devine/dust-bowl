@@ -76,9 +76,13 @@ truck cab / bed / racks, progressive container search, items wired to fuel, wate
 cubes for items without models. What still waits (hunger/health, weapons, campfires, paint, camera, ...) is listed at
 the end of `docs/INVENTORY.md`.
 
-- **Next: models.** Add three.js GLTFLoader (r170, from the three.js repo `examples/jsm/loaders/GLTFLoader.js` and its
-  `BufferGeometryUtils` import) to `js/`, load `model` from items.json, use it for racked, dropped and held items, and
-  render grid icons from the models.
+- **Models (Dec 2026):** `js/GLTFLoader.js` + `js/BufferGeometryUtils.js` (r170, imports pointed at `./three.module.js`),
+  `js/itemmodels.js` loads `model` from items.json and renders the grid icons offscreen (view picked to fit the cells);
+  racked, dropped and held items use the model. New model: drop `models/items/<id>.glb`, set `model` and `size`.
+- **Controls (Dec 2026):** on foot only, hold right-click on the aimed target (`aimTarget()`: ray from the eye, 3 m)
+  or with the item in hand (`findInteraction()` returns `{key, label | note, need, info, run}`). E opens the inventory.
+  Truck meters show in the cab, or outside while aiming at the truck with a jerry can (fuel) or a wrench (structure).
+  Food and health meters: gentle, health only drops while food or water is empty and never below 10.
 - Keep item data in the JSON files; game code reads `use` / `needs`, never item ids for rules where a field would do.
 
 ### 3. World life (still empty, but alive)

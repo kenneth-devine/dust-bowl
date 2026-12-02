@@ -1,0 +1,91 @@
+[
+  {
+    "id": "bandage",
+    "name": "Bandage",
+    "file": "models/items/bandage.glb",
+    "triangles": 260,
+    "size_m": [
+      0.062,
+      0.101,
+      0.064
+    ],
+    "materials": [
+      "fabric"
+    ]
+  },
+  {
+    "id": "granola_bar",
+    "name": "Granola bar",
+    "file": "models/items/granola_bar.glb",
+    "triangles": 364,
+    "size_m": [
+      0.148,
+      0.033,
+      0.056
+    ],
+    "materials": [
+      "wrapper_food",
+      "foil"
+    ]
+  },
+  {
+    "id": "jerry_can",
+    "name": "Jerry can",
+    "file": "models/items/jerry_can.glb",
+    "triangles": 528,
+    "size_m": [
+      0.35,
+      0.469,
+      0.17
+    ],
+    "materials": [
+      "painted_steel",
+      "bare_steel"
+    ]
+  },
+  {
+    "id": "scrap_metal",
+    "name": "Scrap metal",
+    "file": "models/items/scrap_metal.glb",
+    "triangles": 640,
+    "size_m": [
+      0.325,
+      0.101,
+      0.272
+    ],
+    "materials": [
+      "rusty_metal",
+      "rubber"
+    ]
+  },
+  {
+    "id": "water_bottle",
+    "name": "Water bottle",
+    "file": "models/items/water_bottle.glb",
+    "triangles": 432,
+    "size_m": [
+      0.068,
+      0.25,
+      0.064
+    ],
+    "materials": [
+      "clear_plastic",
+      "plastic"
+    ]
+  },
+  {
+    "id": "wrench",
+    "name": "Wrench",
+    "file": "models/items/wrench.glb",
+    "triangles": 204,
+    "size_m": [
+      0.228,
+      0.015,
+      0.052
+    ],
+    "materials": [
+      "chrome_steel",
+      "dipped_grip"
+    ]
+  }
+]
