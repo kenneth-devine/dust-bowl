@@ -261,5 +261,41 @@ log('\nbaked salt flats and playas');
   let fs = 0; for (let v = 0; v < far.aux.length / 4; v++) if (far.aux[v * 4 + 2] > 128) fs++;
   check(fs > 100, 'far node (level 5) shows the flat too');
 }
+log('\nbuildings (walkable ground floors)');
+{
+  const [x, y] = C.fwd(spots.nyc[0], spots.nyc[1]), nd = C.buildNode(0, Math.floor(x / 256), Math.floor(y / 256));
+  const B = nd.bld, BI = nd.bint, WB = nd.bwall, DR = nd.bdoor, IT = nd.bitems, M = nd.bmesh;
+  let rooms = 0, noDoor = 0, badDoor = 0, badItem = 0, bad = 0;
+  const inWall = (px, py) => { for (let k = 0; k < WB.length; k += 6) { const dx = px - (nd.x0 + WB[k]), dy = py - (nd.y0 + WB[k + 1]); if (Math.abs(dx * WB[k + 2] + dy * WB[k + 3]) < WB[k + 4] && Math.abs(-dx * WB[k + 3] + dy * WB[k + 2]) < WB[k + 5]) return true; } return false; };
+  for (let q = 0; q < B.length / 9; q++) {
+    if (!(BI[q * 4] > -1e8)) continue; rooms++;
+    const o = q * 9, cx = nd.x0 + B[o], cy = nd.y0 - B[o + 2], c = Math.cos(B[o + 3]), s = Math.sin(B[o + 3]), hx = B[o + 4] / 2, hy = B[o + 5] / 2;
+    const inside = (px, py, m) => Math.abs((px - cx) * c + (py - cy) * s) < hx - m && Math.abs(-(px - cx) * s + (py - cy) * c) < hy - m;
+    let doors = 0;
+    for (let k = 0; k < DR.length; k += 6) if (DR[k + 5] === q) {
+      doors++;
+      const dx = nd.x0 + DR[k], dy = nd.y0 + DR[k + 1];
+      // the door gap: no wall box on the path from 1 m outside to 1 m inside, and the inside end is in the room
+      for (let t = -1; t <= 1; t += 0.1) if (inWall(dx + DR[k + 2] * t, dy + DR[k + 3] * t)) { badDoor++; break; }
+      if (!inside(dx - DR[k + 2], dy - DR[k + 3], 0.3)) badDoor++;
+    }
+    if (!doors) noDoor++;
+    for (let k = 0; k < IT.length; k += 6) if (IT[k + 5] === q) {
+      const ix = nd.x0 + IT[k], iy = nd.y0 + IT[k + 1];
+      if (!inside(ix, iy, 0.3 + 0.3) || C.heightAt(ix, iy) > IT[k + 2] + 0.05) badItem++;
+    }
+  }
+  const P = M.pos, N = M.nor, I = M.idx;
+  for (let t = 0; t < I.length; t += 3) { const a = I[t] * 3, b = I[t + 1] * 3, cc = I[t + 2] * 3;
+    const ux = P[b] - P[a], uy = P[b + 1] - P[a + 1], uz = P[b + 2] - P[a + 2], vx = P[cc] - P[a], vy = P[cc + 1] - P[a + 1], vz = P[cc + 2] - P[a + 2];
+    if ((uy * vz - uz * vy) * N[a] + (uz * vx - ux * vz) * N[a + 1] + (ux * vy - uy * vx) * N[a + 2] < 0) bad++; }
+  log('  buildings', B.length / 9, 'rooms', rooms, 'doors', DR.length / 6, 'containers', IT.length / 6, 'mesh verts', P.length / 3);
+  check(rooms > 10 && noDoor === 0, 'every walkable building has a door');
+  check(badDoor === 0, 'doors are open gaps in the walls, leading into the room');
+  check(badItem === 0, 'crates and barrels stand inside, on a floor above the ground');
+  check(bad === 0, 'building triangles face the way their normals point');
+  const nd2 = C.buildNode(0, Math.floor(x / 256), Math.floor(y / 256));
+  check(Array.prototype.join.call(nd2.bmesh.pos, ',') === Array.prototype.join.call(P, ',') && Array.prototype.join.call(nd2.bitems, ',') === Array.prototype.join.call(IT, ','), 'buildings are deterministic');
+}
 log(fails ? `\n${fails} check(s) FAILED` : '\nall checks passed');
 if (isNode && fails) process.exitCode = 1;

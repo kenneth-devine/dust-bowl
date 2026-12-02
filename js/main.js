@@ -624,29 +624,122 @@ const vegMat = patch(new THREE.MeshLambertMaterial({ side: THREE.DoubleSide }), 
     transformed.x += sw * position.y * position.y * fol; transformed.z += sw * 0.7 * position.y * position.y * fol; }
   #endif`)
 });
+const BW = { dx: 3.6, fl: 3.4, w: 1.3, y0: 0.9, y1: 2.25 };   // window grid: core.js BWIN_DX, BFLOOR, BWIN_W, BWIN_Y0, BWIN_Y1
+/* buildings: procedural concrete, gravel roofs, moss by biome (core.js BUILDINGS for the geometry).
+   kind: 0 outer wall, 1 inner wall / ceiling, 2 gravel roof, 3 inner floor, 4 rusty metal, 5 wood, 6 plain concrete,
+   7 painted metal door; +8 = indoors (dim ambient light). wl: wall coords (along the wall from its centre, height
+   above the ground floor). Upper-floor windows are painted here, on the same columns as the real ground-floor holes
+   (core.js bldCols): blacked out, boarded, shuttered or shattered, picked per window. paint = 1 also paints the
+   ground floor (solid boxes, far LODs). Detail uses local wall coords, or world coords (wrapped by uOrg) on flats. */
+const GL_BLD = `
+float bConc(vec2 p, float sd){
+  float b1 = vn(p * 0.32 + sd * 31.0, 1e4), b2 = vn(p * 1.9 + sd * 7.0, 1e4), g = h21(floor(p * 45.0));
+  float c = 0.8 + 0.26 * b1 + 0.1 * b2 + 0.05 * (g - 0.5);
+  float fy = fract(p.y / 1.2); c *= 1.0 - 0.16 * (1.0 - smoothstep(0.006, 0.018, min(fy, 1.0 - fy) * 1.2));   // formwork joints
+  vec2 th = (fract(p / vec2(0.6, 1.2) + vec2(0.5, 0.25)) - 0.5) * vec2(0.6, 1.2);
+  c *= 1.0 - 0.45 * (1.0 - smoothstep(0.018, 0.03, length(th)));                                                  // tie holes
+  return c;
+}
+vec3 bMoss(vec3 col, float m){ return mix(col, vec3(0.045, 0.065, 0.025), clamp(m, 0.0, 0.8)); }
+vec3 bWood(vec2 p, float sd){
+  float pl = fract(p.y / 0.2), id = floor(p.y / 0.2);
+  vec3 c = vec3(0.30, 0.21, 0.12) * (0.65 + 0.5 * h21(vec2(id, sd * 9.0))) * (0.8 + 0.3 * vn(vec2(p.x * 0.8, p.y * 9.0) + id, 1e4));
+  return c * (1.0 - 0.75 * step(pl, 0.07));
+}
+vec3 bRust(vec2 p, vec3 paint){ float r = vn(p * 1.3, 1e4) * 0.7 + vn(p * 6.0, 1e4) * 0.3; return mix(paint, vec3(0.13, 0.055, 0.02), smoothstep(0.5, 0.75, r)); }
+vec3 bldSurf(float kind, vec2 wl, float halfL, float sd, float moss, float topRel, float paint, vec3 wq, vec3 nW, out float rough){
+  rough = 0.95;
+  vec2 fq = wq.xz;                                                  // world coords for flats (wrapped every 8192 m)
+  vec2 sq = vec2(wq.x + wq.z, wq.y);                                // world coords for props
+  vec3 grey = vec3(0.115, 0.11, 0.1) * (0.82 + 0.36 * sd);
+  if (kind < 0.5) {                                                 // outer wall
+    vec3 col = grey * bConc(wl, sd);
+    col *= 1.0 - 0.22 * smoothstep(0.55, 0.85, vn(vec2(wl.x * 2.2, wl.y * 0.07) + sd * 3.0, 1e4));   // rain streaks
+    col *= 1.0 - 0.3 * smoothstep(1.0, -0.5, wl.y);                                                  // grime at the foot
+    float m = moss * 0.45 * (smoothstep(0.62, 0.85, vn(wl * 0.7 + sd * 5.0, 1e4) + 0.3 * smoothstep(1.2, -0.5, wl.y)) + 0.5 * smoothstep(0.72, 0.92, vn(vec2(wl.x * 3.0, wl.y * 0.12) + 9.0, 1e4)));
+    col = bMoss(col, m);
+    // painted windows
+    float n = max(0.0, floor((2.0 * halfL - 1.2) / ${BW.dx.toFixed(1)}));
+    float sh = mod(n, 2.0) > 0.5 ? 0.0 : ${(BW.dx / 2).toFixed(2)};
+    float u = (wl.x + sh) / ${BW.dx.toFixed(1)} + 0.5, cI = floor(u), fu = fract(u);
+    float cen = cI * ${BW.dx.toFixed(1)} - sh;
+    float row = floor(wl.y / ${BW.fl.toFixed(1)}), fv = wl.y - row * ${BW.fl.toFixed(1)};
+    bool okCol = n > 0.5 && abs(cen) <= (n - 1.0) * ${(BW.dx / 2).toFixed(2)} + 0.01 && abs(cen) < halfL - 1.2;
+    bool okRow = row >= 1.0 - paint && wl.y + 0.5 < topRel;
+    float lx = (fu - 0.5) * ${BW.dx.toFixed(1)}, ly = fv - ${BW.y0.toFixed(2)};
+    if (okCol && okRow) {
+      float wi = step(abs(lx), ${(BW.w / 2).toFixed(2)}) * step(0.0, ly) * step(ly, ${(BW.y1 - BW.y0).toFixed(2)});
+      float sill = step(abs(lx), ${(BW.w / 2 + 0.12).toFixed(2)}) * step(-0.12, ly) * step(ly, 0.0);
+      col = mix(col, grey * 1.12, sill);
+      if (wi > 0.5) {
+        float v = h21(vec2(cI, row) + sd * 13.0);
+        vec2 lp = vec2(lx, ly);
+        if (v < 0.42) { col = vec3(0.012, 0.012, 0.014); rough = 0.4; }                                       // blacked out
+        else if (v < 0.62) col = bWood(lp + vec2(cI * 3.1, row), sd);                                        // boarded
+        else if (v < 0.82) { col = bRust(lp + cI, vec3(0.1, 0.12, 0.11)) * (0.75 + 0.35 * step(0.18, fract(ly / 0.11))); rough = 0.6; }   // shutters
+        else {                                                                                               // shattered
+          float e = min(${(BW.w / 2).toFixed(2)} - abs(lx), min(ly, ${(BW.y1 - BW.y0).toFixed(2)} - ly));
+          float shard = step(0.85, vn(lp * 7.0 + vec2(cI, row) * 3.7, 1e4) + 0.45 * (1.0 - smoothstep(0.03, 0.22, e)));   // jagged glass left in the frame
+          col = mix(vec3(0.012), vec3(0.07, 0.085, 0.095), shard); rough = mix(0.9, 0.08, shard);
+        }
+      }
+    }
+    return col;
+  }
+  if (kind < 1.5) {                                                 // inner wall / ceiling: old paint on the lower wall
+    vec2 p = nW.y < -0.5 ? fq : wl;
+    vec3 col = grey * 0.95 * bConc(p, sd);
+    float paintLow = step(wl.y, 1.15) * step(0.32, vn(p * 1.4 + sd, 1e4)) * step(0.5, abs(nW.y) < 0.5 ? 1.0 : 0.0);
+    return mix(col, vec3(0.3, 0.33, 0.26) * (0.8 + 0.2 * vn(p * 3.0, 1e4)), paintLow);
+  }
+  if (kind < 2.5) {                                                 // gravel roof
+    float g = h21(floor(fq * 9.0)), g2 = h21(floor(fq * 23.0) + 7.0);
+    vec3 col = mix(vec3(0.085, 0.08, 0.072), vec3(0.19, 0.18, 0.16), g * 0.7 + g2 * 0.3) * (0.85 + 0.25 * vn(fq * 0.5, 4096.0));
+    col *= 1.0 - 0.3 * smoothstep(0.62, 0.8, vn(fq * 0.25 + sd * 3.0, 2048.0));                        // old puddles
+    return bMoss(col, moss * 0.6 * smoothstep(0.62, 0.82, vn(fq * 0.6 + 4.0, 4915.2)) * (0.6 + 0.4 * g));
+  }
+  if (kind < 3.5) {                                                 // inner floor: dusty concrete, debris
+    vec3 col = grey * 1.05 * bConc(fq * 0.7, sd);
+    return col * (1.0 - 0.6 * step(0.94, h21(floor(fq * 18.0))));
+  }
+  if (kind < 4.5) { rough = 0.7; return bRust(sq, vec3(0.13, 0.135, 0.13)); }                          // rusty metal
+  if (kind < 5.5) return bWood(abs(nW.y) > 0.5 ? fq * 2.0 : sq, sd);                                  // wood
+  if (kind < 6.5) {                                                 // plain concrete (lip, reveals, steps, roof huts)
+    vec3 col = grey * bConc(abs(nW.y) > 0.5 ? fq : sq, sd);
+    return bMoss(col, moss * (nW.y > 0.5 ? 1.0 : 0.5) * smoothstep(0.5, 0.8, vn(sq * 0.8 + 2.0, 1e4)));
+  }
+  rough = 0.6; return bRust(sq * 1.5, vec3(0.14, 0.05, 0.035));                                         // painted metal door
+}
+`;
+const bldMat = patch(new THREE.MeshStandardMaterial({ roughness: 0.95, metalness: 0, envMapIntensity: 0.8 }), {
+  key: 'bld',
+  vhead: 'attribute vec4 ba; attribute vec4 bb; varying vec4 vBa; varying vec4 vBb; varying vec3 vNw;',
+  vbody: 'vBa = ba; vBb = bb; vNw = normal;',
+  fhead: 'varying vec4 vBa; varying vec4 vBb; varying vec3 vNw;\n' + GL_BLD,
+  frag: (s) => s.replace('#include <color_fragment>', `
+  float bRough = 0.95, bKind = vBa.z, bIn = step(7.5, bKind);
+  diffuseColor.rgb = bldSurf(bKind - 8.0 * bIn, vBa.xy, vBb.x, vBa.w, vBb.y, vBb.z, vBb.w, vec3(vW.x + uOrg.x, vW.y, vW.z + uOrg.y), vNw, bRough);
+  bIn = max(bIn, step(abs(bKind - 1.0), 0.1) + step(abs(bKind - 3.0), 0.1));`)
+    .replace('#include <roughnessmap_fragment>', '#include <roughnessmap_fragment>\n  roughnessFactor = bRough;')
+    .replace('#include <lights_fragment_end>', '#include <lights_fragment_end>\n  reflectedLight.indirectDiffuse *= mix(1.0, 0.2, bIn); reflectedLight.indirectSpecular *= mix(1.0, 0.1, bIn);')
+});
+// far LODs: the same boxes instanced (unit box, base at 0); moss in the instance colour's red channel
 const huskMat = patch(new THREE.MeshStandardMaterial({ roughness: 0.95, metalness: 0, envMapIntensity: 0.8 }), {
   key: 'husk',
-  vhead: 'varying vec3 vLp; varying vec3 vLn; varying float vSeed;',
+  vhead: 'varying vec3 vLp; varying vec3 vLn; varying vec3 vSc; varying float vSeed; varying float vMoss;',
   vbody: `#ifdef USE_INSTANCING
-  { vec3 sc = vec3(length(instanceMatrix[0].xyz), length(instanceMatrix[1].xyz), length(instanceMatrix[2].xyz)); vLp = position * sc; vLn = normal; vSeed = fract(instanceMatrix[3].x * 0.0137 + instanceMatrix[3].z * 0.0291); }
+  { vec3 sc = vec3(length(instanceMatrix[0].xyz), length(instanceMatrix[1].xyz), length(instanceMatrix[2].xyz)); vSc = sc; vLp = position * sc; vLn = normal; vSeed = fract(instanceMatrix[3].x * 0.0137 + instanceMatrix[3].z * 0.0291); }
+  #endif
+  vMoss = 0.4;
+  #ifdef USE_INSTANCING_COLOR
+  vMoss = instanceColor.r;
   #endif`,
-  fhead: 'varying vec3 vLp; varying vec3 vLn; varying float vSeed;',
+  fhead: 'varying vec3 vLp; varying vec3 vLn; varying vec3 vSc; varying float vSeed; varying float vMoss;\n' + GL_BLD,
   frag: (s) => s.replace('#include <color_fragment>', `
-  {
-    float side = abs(vLn.x) > 0.5 ? vLp.z : vLp.x;
-    vec2 f = vec2(side, vLp.y);
-    vec2 cell = vec2(3.6, 3.4);
-    vec2 g = fract(f / cell), id = floor(f / cell);
-    float wall = step(abs(vLn.y), 0.5);
-    float win = step(0.2, g.x) * step(g.x, 0.8) * step(0.3, g.y) * step(g.y, 0.84) * wall * step(1.2, vLp.y);
-    float hole = step(0.9, h21(id + vSeed * 97.0)) * wall * step(0.25, g.y);
-    float st = vn(vec2(side * 0.45, vLp.y * 0.04) + vSeed * 53.0, 1e4);
-    float grime = smoothstep(4.0, 0.0, vLp.y);
-    vec3 conc = vec3(0.2, 0.19, 0.175) * (0.65 + 0.5 * st) * (0.8 + 0.35 * vSeed) * (1.0 - 0.35 * grime);
-    if (vLn.y > 0.5) conc *= 0.65;
-    vec3 col = mix(conc, vec3(0.012, 0.012, 0.013), max(win, hole));
-    diffuseColor.rgb = col;
-  }`)
+  { float rr; bool side = abs(vLn.x) > 0.5;
+    float kind = vLn.y > 0.5 ? 2.0 : 0.0;
+    diffuseColor.rgb = bldSurf(kind, vec2(side ? vLp.z : vLp.x, vLp.y - 1.5), (side ? vSc.z : vSc.x) * 0.5, vSeed, vMoss, vSc.y - 1.5, 1.0,
+      vec3(vW.x + uOrg.x, vW.y, vW.z + uOrg.y), vLn, rr); }`)
 });
 const paintMat = patch(new THREE.MeshStandardMaterial({ color: 0x7d2b1f, roughness: 0.7, metalness: 0.2 }), { key: 'canopy' });
 const wreckMat = patch(new THREE.MeshStandardMaterial({ roughness: 0.78, metalness: 0.25, envMapIntensity: 0.8 }), {
@@ -794,25 +887,7 @@ VEG_MID[7] = merge([[T(new THREE.CylinderGeometry(0.04, 0.06, 0.3, 3, 1, true), 
 // far nodes (L1, L2) used the full meshes for these three; the mid ones read the same at that range
 VEG_FAR[2] = VEG_MID[2]; VEG_FAR[5] = VEG_MID[5]; VEG_FAR[8] = VEG_MID[8];
 // husk variants: unit box with broken top
-function huskGeo(seed, jag) {
-  const g = new THREE.BoxGeometry(1, 1, 1, 4, 8, 4); g.translate(0, 0.5, 0);
-  const r = C.rng(seed), p = g.attributes.position, m = new Map();
-  const corner = [r() < 0.5 ? -1 : 1, r() < 0.5 ? -1 : 1];
-  for (let i = 0; i < p.count; i++) {
-    const x = p.getX(i), y = p.getY(i), z = p.getZ(i);
-    const k = x.toFixed(2) + ',' + y.toFixed(2) + ',' + z.toFixed(2);
-    if (!m.has(k)) {
-      let dy = 0;
-      if (y > 0.99) dy = -r() * jag;
-      if (y > 0.6 && x * corner[0] > 0.2 && z * corner[1] > 0.2) dy = Math.min(dy, -(y - 0.6) * (0.5 + r() * 0.5) * (jag > 0.1 ? 1 : 0));
-      m.set(k, dy);
-    }
-    p.setY(i, y + m.get(k));
-  }
-  g.computeVertexNormals();
-  return g;
-}
-const HUSK_GEO = [huskGeo(1, 0.25), huskGeo(2, 0.18), huskGeo(3, 0.3), huskGeo(4, 0.06)];
+const HUSK_GEO = (() => { const g = new THREE.BoxGeometry(1, 1, 1); g.translate(0, 0.5, 0); return [g, g, g, g]; })();   // plain concrete boxes (far LODs)
 const CANOPY_GEO = (() => {
   const parts = [];
   const roof = new THREE.BoxGeometry(1, 0.13, 1); roof.translate(0, 0.93, 0); parts.push(roof);
@@ -1137,30 +1212,59 @@ function buildNodeObjects(n, m) {
     }
   }
   if (m.bld) {
-    const B = m.bld, nb = B.length / 9;
-    const groups = new Map();
+    const B = m.bld, nb = B.length / 9, BI = m.bint, groups = new Map();
+    const moss = m.bmesh ? 0 : 0.4;   // far boxes: a middle amount of moss
     for (let q = 0; q < nb; q++) {
-      const o = q * 9, kind = B[o + 7], id = B[o + 8];
-      const gk = kind === 2 ? 'c' : kind === 1 ? 't' : 'h' + (id % 3);
+      const o = q * 9, kind = B[o + 7];
+      if (kind !== 2 && m.bmesh) {                       // level 0: drawn by the building mesh
+        const wx = m.x0 + B[o], wy = m.y0 - B[o + 2], yaw = B[o + 3];
+        const ob = { t: 'b', x: wx, y: wy, hx: B[o + 4] / 2, hy: B[o + 5] / 2, c: Math.cos(yaw), s: Math.sin(yaw), h: B[o + 1] + B[o + 6] };
+        if (BI && BI[q * 4] > -1e8) {                    // walkable ground floor: walls with door gaps, floor, ceiling
+          const W = m.bwall, walls = [];
+          for (let k = BI[q * 4 + 2], e = k + BI[q * 4 + 3]; k < e; k++) walls.push({ x: m.x0 + W[k * 6], y: m.y0 + W[k * 6 + 1], c: W[k * 6 + 2], s: W[k * 6 + 3], hx: W[k * 6 + 4], hy: W[k * 6 + 5] });
+          const doors = [], D = m.bdoor;
+          for (let k = 0; k < D.length; k += 6) if (D[k + 5] === q) doors.push({ x: m.x0 + D[k], y: m.y0 + D[k + 1], nx: D[k + 2], ny: D[k + 3] });
+          ob.room = { F: BI[q * 4], C: BI[q * 4 + 1], walls, doors };
+        }
+        addObstacle(n, ob);
+        continue;
+      }
+      const gk = kind === 2 ? 'c' : kind === 1 ? 't' : 'h0';
       if (!groups.has(gk)) groups.set(gk, []);
       groups.get(gk).push(q);
-      if (n.l === 0) {
+      if (n.l === 0 && kind === 2) {
         const wx = m.x0 + B[o], wy = m.y0 - B[o + 2], yaw = B[o + 3];
-        if (kind !== 2) addObstacle(n, { t: 'b', x: wx, y: wy, hx: B[o + 4] / 2, hy: B[o + 5] / 2, c: Math.cos(yaw), s: Math.sin(yaw), h: B[o + 1] + B[o + 6] });
-        else for (const [lx, lz] of [[-0.38, -0.3], [0.38, -0.3], [-0.38, 0.3], [0.38, 0.3], [-0.18, 0], [0.18, 0]]) {
+        for (const [lx, lz] of [[-0.38, -0.3], [0.38, -0.3], [-0.38, 0.3], [0.38, 0.3], [-0.18, 0], [0.18, 0]]) {
           const px = lx * B[o + 4], pz = lz * B[o + 5];
           addObstacle(n, { t: 'c', x: wx + px * Math.cos(yaw) + pz * Math.sin(yaw), y: wy + px * Math.sin(yaw) - pz * Math.cos(yaw), r: lx === 0.18 || lx === -0.18 ? 0.6 : 0.3, h: B[o + 1] + 6 });
         }
         // ids from the position: the id slot is float32 and loses digits (live ids are large), so ids collided
-        const lid = (kind === 2 ? 'p' : 'b') + Math.round(wx) + '_' + Math.round(wy);
-        n.loot.push({ id: lid, kind: kind === 2 ? 'pump' : 'house', x: wx, y: wy, r: kind === 2 ? 12 : Math.max(B[o + 4], B[o + 5]) / 2 + 5 });
+        n.loot.push({ id: 'p' + Math.round(wx) + '_' + Math.round(wy), kind: 'pump', x: wx, y: wy, r: 12 });
       }
     }
     for (const [gk, list] of groups) {
-      const mats = new Float32Array(list.length * 16);
+      const mats = new Float32Array(list.length * 16), cols = gk === 'c' ? null : new Float32Array(list.length * 3).fill(moss);
       list.forEach((q, i) => { const o = q * 9; C.compose(mats, i * 16, B[o + 3], 0, 0, B[o + 4], B[o + 6], B[o + 5], B[o], B[o + 1], B[o + 2]); });
-      const geo = gk === 'c' ? CANOPY_GEO : gk === 't' ? HUSK_GEO[3] : HUSK_GEO[+gk[1]];
-      g.add(instanced(geo, gk === 'c' ? paintMat : huskMat, mats, null, n.l <= 1, true));
+      const geo = gk === 'c' ? CANOPY_GEO : gk === 't' ? HUSK_GEO[3] : HUSK_GEO[0];
+      g.add(instanced(geo, gk === 'c' ? paintMat : huskMat, mats, cols, n.l <= 1, true));
+    }
+  }
+  if (m.bmesh) {
+    const bg = new THREE.BufferGeometry(), M = m.bmesh;
+    bg.setAttribute('position', new THREE.BufferAttribute(M.pos, 3));
+    bg.setAttribute('normal', new THREE.BufferAttribute(M.nor, 3, true));
+    bg.setAttribute('ba', new THREE.BufferAttribute(M.ba, 4));
+    bg.setAttribute('bb', new THREE.BufferAttribute(M.bb, 4));
+    bg.setIndex(new THREE.BufferAttribute(M.idx, 1)); bg.computeBoundingSphere();
+    const bm = new THREE.Mesh(bg, bldMat); bm.castShadow = true; bm.receiveShadow = true; g.add(bm);
+  }
+  if (m.bitems) {   // crates and barrels on ground floors: obstacles on foot, loot
+    const I = m.bitems;
+    for (let k = 0; k < I.length; k += 6) {
+      const wx = m.x0 + I[k], wy = m.y0 + I[k + 1], F = I[k + 2], kind = I[k + 3] === C.BITEM.CRATE ? 'crate' : 'barrel';
+      if (kind === 'crate') addObstacle(n, { t: 'b', x: wx, y: wy, hx: 0.44, hy: 0.38, c: Math.cos(I[k + 4]), s: Math.sin(I[k + 4]), h: F + 0.72, item: kind, F });
+      else addObstacle(n, { t: 'c', x: wx, y: wy, r: 0.32, h: F + 0.92, item: kind, F });
+      n.loot.push({ id: 'k' + Math.round(wx * 10) + '_' + Math.round(wy * 10), kind, x: wx, y: wy, r: -1.6, h: F });
     }
   }
   if (m.wrecks) {
@@ -1609,6 +1713,9 @@ for (const z of [0.68, -0.68]) {
 }
 const cabLight = new THREE.PointLight(0xffd6a0, 0, 3, 2); cabLight.position.set(-0.3, 0.93, 0); cabLight.layers.set(L_TRUCK); truckModel.group.add(cabLight);
 let lightsOn = false;
+// flashlight on foot (L). Always in the scene at intensity 0 when off, so switching it does not recompile shaders.
+const flash = new THREE.SpotLight(0xfff2dc, 0, 45, 0.46, 0.5, 1.5); scene.add(flash, flash.target);
+let flashOn = false;
 
 /* ---------------- particles: dust, smoke, ambient motes ---------------- */
 const particles = (() => {
@@ -1657,6 +1764,7 @@ let camMode = 0, camYaw = 0, camPitch = 0, camDist = 7.5, lookIdle = 9, camInit 
 const cine = new THREE.Vector3(); let cineT = 0;
 const _eul = new THREE.Euler(), _q2 = new THREE.Quaternion();
 function updateCamera(dt, v) {
+  flash.intensity = 0;   // flashlight only on foot
   v.axes();
   const speed = v.v.length();
   const flatF = _v1.set(v.fwd.x, 0, v.fwd.z).normalize();
@@ -1745,7 +1853,7 @@ function toggleFoot() {
     FOOT.pos.copy(truck.pos).addScaledVector(truck.right, -2.1);   // driver's side
     FOOT.pos.y = ground(FOOT.pos.x, FOOT.pos.z, truck.pos.y + 1).h;
     FOOT.v.set(0, 0, 0); FOOT.yaw = Math.atan2(-truck.fwd.z, truck.fwd.x); FOOT.pitch = 0;
-    toast('On foot. X: back in the truck · Shift: run · Space: jump · Z: fly · click to look around', '', 5000);
+    toast('On foot. X: back in the truck · Shift: run · Space: jump · L: flashlight · Z: fly · click to look around', '', 5000);
     if (!truck.parked) toast('The handbrake is off: the truck may roll. H sets it', 'warn', 5000);
     lockPointer();
   } else {
@@ -1803,7 +1911,12 @@ function updateFoot(dt) {
   const was = f.grounded;
   f.pos.addScaledVector(f.v, dt);
   collideFoot(f.pos);
-  const g = ground(f.pos.x, f.pos.z, f.pos.y + 0.6).h;
+  let g = ground(f.pos.x, f.pos.z, f.pos.y + 0.6).h;
+  const rm = roomAt(wxOf(f.pos.x), wyOf(f.pos.z), f.pos.y);
+  if (rm) {   // inside a building's ground floor: stand on the floor slab, keep the head under the ceiling
+    g = Math.max(g, rm.F);
+    if (f.pos.y + FOOT_EYE + 0.2 > rm.C) { f.pos.y = rm.C - FOOT_EYE - 0.2; f.v.y = Math.min(f.v.y, 0); }
+  }
   // land, or stick to the ground running downhill (no hopping off every slope)
   if (f.pos.y <= g || (was && f.v.y <= 0 && f.pos.y - g < 0.35 + Math.hypot(f.v.x, f.v.z) * dt * 1.2)) { f.pos.y = g; f.v.y = 0; f.grounded = true; }
   else f.grounded = false;
@@ -1811,7 +1924,19 @@ function updateFoot(dt) {
   f.bob += f.grounded ? f.speed * dt * 1.6 : 0;
   if (f.pos.y < -600) { f.pos.y = ground(f.pos.x, f.pos.z).h + 2; f.v.set(0, 0, 0); }
 }
-/* push the player out of trees/rocks (unless switched off), husks, wrecks and the truck */
+/* the walkable ground floor under a point (feet height y), or null. OSM footprints can overlap: take the highest
+   floor the feet can reach. */
+function roomAt(wx, wy, y) {
+  const arr = OBST.get(okey(Math.floor(wx / 32), Math.floor(wy / 32))); if (!arr) return null;
+  let best = null;
+  for (const o of arr) {
+    if (!o.room || y < o.room.F - 1.8 || y > o.room.C || (best && o.room.F <= best.F)) continue;
+    const dx = wx - o.x, dy = wy - o.y;
+    if (Math.abs(dx * o.c + dy * o.s) < o.hx && Math.abs(-dx * o.s + dy * o.c) < o.hy) best = o.room;
+  }
+  return best;
+}
+/* push the player out of trees/rocks (unless switched off), buildings (walls and doors on the ground floor), wrecks and the truck */
 function collideFoot(p) {
   const wx = wxOf(p.x), wy = wyOf(p.z), r = FOOT_R;
   const kx0 = Math.floor((wx - 4) / 32), kx1 = Math.floor((wx + 4) / 32), ky0 = Math.floor((wy - 4) / 32), ky1 = Math.floor((wy + 4) / 32);
@@ -1830,6 +1955,7 @@ function collideFoot(p) {
     for (const o of arr) {
       if (p.y > o.h - 0.2 || (o.veg && !SET.vegcol)) continue;
       if (o.t === 'c') { const dx = wx - o.x, dy = wy - o.y, d = Math.hypot(dx, dy), m = r + o.r; if (d < m && d > 1e-4) { ox += dx / d * (m - d); oy += dy / d * (m - d); } }
+      else if (o.room && p.y > o.room.F - 1.8 && p.y < o.room.C - 0.3) { for (const w of o.room.walls) box(w.x, w.y, w.c, w.s, w.hx, w.hy); }   // ground floor: walls, door gaps
       else box(o.x, o.y, o.c, o.s, o.hx, o.hy);
     }
   }
@@ -1877,6 +2003,11 @@ function updateFootCamera(dt) {
   camera.position.y += f.fly ? 0 : FOOT_EYE + Math.sin(f.bob * 2) * 0.04 * clamp(f.speed / FOOT_WALK, 0, 1.5);
   camera.rotation.set(f.pitch, f.yaw - Math.PI / 2, 0, 'YXZ');
   camPos.copy(camera.position);
+  // flashlight: from the right hand, aimed where you look
+  camera.updateMatrixWorld();
+  flash.position.set(0.25, -0.3, 0).applyMatrix4(camera.matrixWorld);
+  flash.target.position.set(0, 0, -10).applyMatrix4(camera.matrixWorld); flash.target.updateMatrixWorld();
+  flash.intensity = flashOn && !f.fly ? 55 : 0;
   const fov = 72 + (f.fly ? clamp(Math.log2(Math.max(1, f.speed / 40)) * 4, 0, 18) : clamp(f.speed - FOOT_WALK, 0, 8) * 0.6);
   if (Math.abs(camera.fov - fov) > 0.05) { camera.fov = damp(camera.fov, fov, 4, dt); camera.updateProjectionMatrix(); }
 }
@@ -2242,9 +2373,27 @@ function toast(msg, cls, ms) {
   while ($('toasts').children.length > 4) $('toasts').firstChild.remove();
 }
 const TAPES = ['Open Country', 'Night Interstate', 'High Desert', 'Rain on the Plains', 'Rust Belt'];
+/* loot tables: per container kind, a list of { p: chance, item, n: [min, max] }. Items: bottles, scrap, cans (full
+   jerry cans), fuel (litres, into the tank first), tapes. To add a container, add a table and a label in
+   findInteraction(); core.js BITEM lists the containers that buildings spawn. */
+const LOOT_TABLES = {
+  crate: [{ p: 0.5, item: 'bottles', n: [1, 2] }, { p: 0.4, item: 'scrap', n: [1, 2] }, { p: 0.12, item: 'cans', n: [1, 1] }, { p: 0.08, item: 'tapes', n: [1, 1] }],
+  barrel: [{ p: 0.55, item: 'fuel', n: [6, 22] }, { p: 0.25, item: 'scrap', n: [1, 1] }, { p: 0.12, item: 'bottles', n: [1, 1] }]
+};
+const LOOT_NAMES = { bottles: ['a bottle of water', ' bottles of water'], scrap: ['1 scrap', ' scrap'], cans: ['a full jerry can', ' full jerry cans'] };
+function lootTable(name, r, got) {
+  for (const e of LOOT_TABLES[name]) {
+    if (r() >= e.p) continue;
+    const k = e.n[0] + Math.floor(r() * (e.n[1] - e.n[0] + 1));
+    if (e.item === 'fuel') addFuel(k, got);
+    else if (e.item === 'tapes') { if (G.inv.tapes < TAPES.length) { G.inv.tapes++; got.push('a cassette: ' + TAPES[G.inv.tapes - 1]); } }
+    else { G.inv[e.item] += k; got.push(k === 1 ? LOOT_NAMES[e.item][0] : k + LOOT_NAMES[e.item][1]); }
+  }
+}
 function lootRoll(spot) {
   const r = C.rng(Math.abs(hashStr(spot.id)) + 7);
   const got = [];
+  if (LOOT_TABLES[spot.kind]) { lootTable(spot.kind, r, got); return got; }
   if (spot.kind === 'pump') { const l = Math.round(25 + r() * 35); addFuel(l, got); if (r() < 0.4) { G.inv.bottles++; got.push('a bottle of water'); } }
   else if (spot.kind === 'wreck' || spot.kind === 'raider') {
     if (spot.kind === 'raider') { addFuel(20, got); G.inv.scrap += 3; G.inv.bottles += 2; got.push('3 scrap', '2 bottles'); }
@@ -2254,11 +2403,6 @@ function lootRoll(spot) {
       if (r() < 0.4) { const s = 1 + (r() < 0.3 ? 1 : 0); G.inv.scrap += s; got.push(s + ' scrap'); }
       if (r() < 0.1) { G.inv.cans++; got.push('a full jerry can'); }
     }
-  } else {
-    if (r() < 0.45) { const b = 1 + (r() < 0.3 ? 1 : 0); G.inv.bottles += b; got.push(b + (b > 1 ? ' bottles' : ' bottle') + ' of water'); }
-    if (r() < 0.3) { G.inv.scrap++; got.push('1 scrap'); }
-    if (r() < 0.15) { G.inv.cans++; got.push('a jerry can'); }
-    if (r() < 0.07 && G.inv.tapes < TAPES.length) { G.inv.tapes++; got.push('a cassette: ' + TAPES[G.inv.tapes - 1]); }
   }
   return got;
 }
@@ -2275,10 +2419,10 @@ function findInteraction() {
   let best = null, bd = 1e9;
   for (const s of LOOT.values()) {
     const d = Math.hypot(s.x - wx, s.y - wy);
-    if (d < s.r + 3 && d < bd) { bd = d; best = s; }
+    if (d < s.r + 3 && d < bd && (s.h == null || Math.abs(P.y - s.h) < 2.2)) { bd = d; best = s; }
   }
   for (const v of vehicles) if (v.ai && v.dead) { const d = Math.hypot(wxOf(v.pos.x) - wx, wyOf(v.pos.z) - wy); if (d < 7) { best = { id: v.lootId, kind: 'raider' }; } }
-  if (best) return { kind: 'loot', spot: best, label: looted.has(best.id) ? null : ({ wreck: 'Search the wreck', house: 'Search the husk', pump: 'Work the hand pump', raider: 'Strip the raider buggy' })[best.kind] };
+  if (best) return { kind: 'loot', spot: best, label: looted.has(best.id) ? null : ({ wreck: 'Search the wreck', crate: 'Open the crate', barrel: 'Search the barrel', pump: 'Work the hand pump', raider: 'Strip the raider buggy' })[best.kind] };
   // water: lakes, ponds, rivers and streams (not the sea), at your feet or within ~6 m, and not far below you.
   // Runs every frame while standing still: the probe is kept until you move 1 m.
   if (!waterProbe || Math.hypot(wx - waterProbe.x, wy - waterProbe.y) > 1 || Math.abs(P.y - waterProbe.h) > 0.5) {
@@ -3153,7 +3297,7 @@ function frame(now) {
   if (G.state === 'drive' && !G.paused) {
     if (pressed.has('KeyC') && !FOOT.on) { camMode = (camMode + 1) % 5; cineT = 0; toast(['Chase camera', 'Far chase camera', 'Cab camera', 'Hood camera', 'Roadside camera'][camMode], '', 1200); }
     if (pressed.has('KeyI') && !FOOT.on) { truckModel.wash(); toast('Washer and wipers', '', 1200); }
-    if (pressed.has('KeyL')) { lightsOn = !lightsOn; }
+    if (pressed.has('KeyL')) { if (FOOT.on) { flashOn = !flashOn; toast(flashOn ? 'Flashlight on' : 'Flashlight off', '', 1000); } else lightsOn = !lightsOn; }
     if (pressed.has('KeyQ') && !FOOT.on) { truck.boost = !truck.boost; toast(truck.boost ? 'Power mode on' : 'Power mode off', '', 1400); }
     if (pressed.has('KeyX')) toggleFoot();
     if (pressed.has('KeyZ')) toggleFly();
@@ -3307,7 +3451,7 @@ function frame(now) {
     }
     $('loading').classList.add('hide');
     buildTitle(store.get('save', null));
-    window.__dl = { openMap, mapView, drawMap, MT, mapCenter, setMapStyle, parseCoords, raid: () => spawnRaider(), frameSim: (secs) => { for (let i = 0; i < secs * 30; i++) { updateRaiders(1 / 30); for (let k = 0; k < 4; k++) { for (const v of vehicles) v.step(FIXED); for (const v of vehicles) if (v.ai) { collideObstacles(v); collideCars(truck, v); } } } return vehicles.map(v => v.ai ? [+v.pos.distanceTo(truck.pos).toFixed(1), +v.speed.toFixed(1), v.hp, !!v.dead] : 'truck'); }, snap: () => { camInit = false; for (let i = 0; i < 90; i++) updateCamera(1 / 30, truck); lodDirty = true; lodUpdate(); }, sim: (secs, ctl) => { const out = []; const n = Math.round(secs / FIXED); for (let i = 0; i < n; i++) { const wx = wxOf(truck.pos.x), wy = wyOf(truck.pos.z); refreshCarRoads(wx, wy); if (i % 60 === 0) { truck.surfCache = C.surfaceAt(wx, wy, truck.pos.y); lodUpdate(); } if (i % 6 === 0) truck.waterY = C.waterAt(wx, wy).lvl; truck.ctl = Object.assign({ thr: 0, brk: 0, steer: 0, hb: 0 }, typeof ctl === 'function' ? ctl(i * FIXED, truck) : ctl); truck.step(FIXED); collideObstacles(truck); if (Math.abs(truck.pos.x) > 2500 || Math.abs(truck.pos.z) > 2500) rebase(Math.round(wxOf(truck.pos.x) / 1000) * 1000, Math.round(wyOf(truck.pos.z) / 1000) * 1000); if (i % 120 === 0) out.push([+(i * FIXED).toFixed(1), +truck.speed.toFixed(1), truck.gear, Math.round(truck.rpm), +truck.up.y.toFixed(2), GQ.road ? 1 : 0, +(truck.pos.y - ground(truck.pos.x, truck.pos.z).h).toFixed(2)]); } return out; }, G, truck, C, NODES, scene, renderer, camera, startAt, STARTS, U, vehicles, setCam: (m) => { camMode = m; }, setView: (yaw, pitch, dist) => { camYaw = yaw; camPitch = pitch; if (dist) camDist = dist; lookIdle = -1e9; }, truckModel, cabView, PAINTS, ground, wxOf, wyOf, region: () => region, sunVector, FOOT, updateFoot, toggleFoot, toggleFly, keys, pressed, findInteraction, OBST, WEATHERS, skyNow: () => { updateAtmosphere(0); updateSkyCube(true); updateEnv(true); }, postMat, frameRender: () => { updateSkyCube(false); renderFrame(); } };
+    window.__dl = { openMap, mapView, drawMap, MT, mapCenter, setMapStyle, parseCoords, raid: () => spawnRaider(), frameSim: (secs) => { for (let i = 0; i < secs * 30; i++) { updateRaiders(1 / 30); for (let k = 0; k < 4; k++) { for (const v of vehicles) v.step(FIXED); for (const v of vehicles) if (v.ai) { collideObstacles(v); collideCars(truck, v); } } } return vehicles.map(v => v.ai ? [+v.pos.distanceTo(truck.pos).toFixed(1), +v.speed.toFixed(1), v.hp, !!v.dead] : 'truck'); }, snap: () => { camInit = false; for (let i = 0; i < 90; i++) updateCamera(1 / 30, truck); lodDirty = true; lodUpdate(); }, sim: (secs, ctl) => { const out = []; const n = Math.round(secs / FIXED); for (let i = 0; i < n; i++) { const wx = wxOf(truck.pos.x), wy = wyOf(truck.pos.z); refreshCarRoads(wx, wy); if (i % 60 === 0) { truck.surfCache = C.surfaceAt(wx, wy, truck.pos.y); lodUpdate(); } if (i % 6 === 0) truck.waterY = C.waterAt(wx, wy).lvl; truck.ctl = Object.assign({ thr: 0, brk: 0, steer: 0, hb: 0 }, typeof ctl === 'function' ? ctl(i * FIXED, truck) : ctl); truck.step(FIXED); collideObstacles(truck); if (Math.abs(truck.pos.x) > 2500 || Math.abs(truck.pos.z) > 2500) rebase(Math.round(wxOf(truck.pos.x) / 1000) * 1000, Math.round(wyOf(truck.pos.z) / 1000) * 1000); if (i % 120 === 0) out.push([+(i * FIXED).toFixed(1), +truck.speed.toFixed(1), truck.gear, Math.round(truck.rpm), +truck.up.y.toFixed(2), GQ.road ? 1 : 0, +(truck.pos.y - ground(truck.pos.x, truck.pos.z).h).toFixed(2)]); } return out; }, G, truck, C, NODES, scene, renderer, camera, startAt, STARTS, U, vehicles, setCam: (m) => { camMode = m; }, setView: (yaw, pitch, dist) => { camYaw = yaw; camPitch = pitch; if (dist) camDist = dist; lookIdle = -1e9; }, truckModel, cabView, PAINTS, ground, wxOf, wyOf, region: () => region, sunVector, FOOT, updateFoot, toggleFoot, toggleFly, keys, pressed, findInteraction, OBST, WEATHERS, roomAt, setFlash: (v) => { flashOn = !!v; }, skyNow: () => { updateAtmosphere(0); updateSkyCube(true); updateEnv(true); }, postMat, frameRender: () => { updateSkyCube(false); renderFrame(); } };
     requestAnimationFrame(frame);
   } catch (e) {
     console.error(e);

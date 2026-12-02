@@ -1284,6 +1284,272 @@ function compose(m, o, yaw, pitch, roll, sx, sy, sz, px, py, pz) {
 }
 C.compose = compose;
 
+/* =====================================================================
+   BUILDINGS. Every footprint (live OSM or procedural lot) is a concrete box.
+   Level-0 nodes build the real thing: a walkable ground floor (walls with
+   window holes, at least one door, floor slab, ceiling), solid upper floors
+   whose windows the shader paints (black, boarded, shuttered, shattered),
+   a gravel roof with a lip and some broken roof clutter, and crates and
+   barrels inside to loot. Further away the same boxes are instanced.
+   Two steps, so new kinds slot in later:
+     bldPlan(type, ...)  -> plan: floor and ceiling heights, openings per wall,
+                            contents, roof props (all from the building seed)
+     bldEmit(plan, M)    -> geometry, wall boxes for physics, loot items
+   BTYPES holds the building types. To add one (shop with a big front window,
+   warehouse with a roller door, ...), add an entry with its own openings(),
+   contents() and roof() rules; a baked structure can hand bldEmit() a plan
+   built by hand.
+   Units: metres. Wall coordinate a runs along a wall from its centre; window
+   columns sit every BWIN_DX with the same formula as the shader (GL_BLD in
+   main.js), so painted and real windows line up.
+   ===================================================================== */
+const BFLOOR = 3.4, BCLEAR = 3.1, BWALL = 0.3, BLIP = 0.45, BLIPT = 0.25;
+const BWIN_DX = 3.6, BWIN_W = 1.3, BWIN_Y0 = 0.9, BWIN_Y1 = 2.25, BDOOR_W = 1.25, BDOOR_H = 2.25;
+// surface kinds (vertex attribute; GL_BLD in main.js): 0 outer wall, 1 inner wall / ceiling, 2 gravel roof,
+// 3 inner floor, 4 rusty metal, 5 wood, 6 plain concrete (reveals, lip, steps), 7 painted metal door; + INSIDE = indoors (dark)
+const BK = { WALL: 0, INNER: 1, ROOF: 2, FLOOR: 3, METAL: 4, WOOD: 5, PLAIN: 6, DOOR: 7, INSIDE: 8 };
+C.BK = BK; C.BFLOOR = BFLOOR;
+// loot containers (item type ids; main.js LOOT_TABLES gives what is inside)
+const BITEM = { CRATE: 0, BARREL: 1 };
+C.BITEM = BITEM;
+/* window columns on a wall of length L: centres, same rule as the shader */
+function bldCols(L) {
+  const n = Math.max(0, Math.floor((L - 1.2) / BWIN_DX)), c = [];
+  for (let k = 0; k < n; k++) c.push((k - (n - 1) / 2) * BWIN_DX);
+  return c;
+}
+const BTYPES = {
+  // plain concrete block: windows in every column of the ground floor, one door (two on big floor plans)
+  block: {
+    openings(P, r) {
+      const doors = P.area > 360 ? 2 : 1;
+      for (let wsd = 0; wsd < 4; wsd++) {
+        const W = P.walls[wsd], cols = bldCols(W.L).filter(a => Math.abs(a) < W.L / 2 - BWALL - 0.9);
+        let door = -1;
+        if (wsd === P.doorSide || (doors > 1 && wsd === P.door2)) {
+          door = cols.length ? cols.reduce((b, a, i) => Math.abs(a) < Math.abs(cols[b]) ? i : b, 0) : -2;
+          if (door === -2 && W.L > BDOOR_W + 2 * BWALL + 0.4) W.open.push({ a0: -BDOOR_W / 2, a1: BDOOR_W / 2, y0: 0, y1: BDOOR_H, door: 1 });
+        }
+        cols.forEach((a, i) => {
+          if (i === door) W.open.push({ a0: a - BDOOR_W / 2, a1: a + BDOOR_W / 2, y0: 0, y1: BDOOR_H, door: 1 });
+          else if (r() < 0.82) W.open.push({ a0: a - BWIN_W / 2, a1: a + BWIN_W / 2, y0: BWIN_Y0, y1: BWIN_Y1, board: r() < 0.3 ? 1 : 0 });
+        });
+      }
+    },
+    contents(P, r) {   // 0..3 containers, more in big rooms
+      const n = Math.min(4, Math.floor(r() * r() * 3.2 + P.area / 260 * r()));
+      return n;
+    },
+    roof(P, r) {       // [kind, count] of clutter on the roof
+      const big = P.area > 120;
+      return { ac: big ? Math.floor(r() * 3.5) : r() < 0.35 ? 1 : 0, vent: Math.floor(r() * (big ? 4 : 2)), hatch: big && r() < 0.45 ? 1 : 0 };
+    }
+  }
+};
+C.BTYPES = BTYPES;
+/* plan one building. b: { cx, cy (world), yaw, w, d, base, top, seed, moss, ground(x, y), blocked(x, y) }.
+   Returns null when it is too small or too low for a room (the emitter makes a solid box then). */
+function bldPlan(type, b) {
+  const r = mulberry((b.seed * 2654435761) >>> 0), T = BTYPES[type];
+  const c = Math.cos(b.yaw), s = Math.sin(b.yaw), hx = b.w / 2, hy = b.d / 2;
+  const P = { type, b, c, s, hx, hy, area: b.w * b.d, walls: [], items: [], props: null, F: 0, C: 0, room: false, doorSide: 0 };
+  // walls: 0 (+v side, runs along u), 1 (-v), 2 (+u, runs along v), 3 (-u). Outward normal n, along t.
+  P.walls = [
+    { L: b.w, nx: -s, ny: c, tx: c, ty: s, off: hy, open: [] }, { L: b.w, nx: s, ny: -c, tx: -c, ty: -s, off: hy, open: [] },
+    { L: b.d, nx: c, ny: s, tx: s, ty: -c, off: hx, open: [] }, { L: b.d, nx: -c, ny: -s, tx: -s, ty: c, off: hx, open: [] }];
+  if (b.w < 4.2 || b.d < 4.2) return P;
+  // floor: above the ground everywhere inside; door on the side where the ground is highest (and not blocked)
+  let gmax = -1e9;
+  const score = [];
+  for (const [u, v] of [[-1, -1], [1, -1], [1, 1], [-1, 1], [0, 0]]) {
+    const x = b.cx + u * (hx - 0.6) * c - v * (hy - 0.6) * s, y = b.cy + u * (hx - 0.6) * s + v * (hy - 0.6) * c;
+    gmax = Math.max(gmax, b.ground(x, y));
+  }
+  for (let k = 0; k < 4; k++) {
+    const W = P.walls[k], x = b.cx + W.nx * (W.off + 1.2), y = b.cy + W.ny * (W.off + 1.2);
+    let blk = false;   // any neighbour building along this wall (doors sit on window columns, not only at the middle)
+    for (const f of [0, -0.25, 0.25, -0.45, 0.45]) for (const dd of [0.5, 1.5]) if (!blk && b.blocked(b.cx + W.nx * (W.off + dd) + W.tx * W.L * f, b.cy + W.ny * (W.off + dd) + W.ty * W.L * f)) blk = true;
+    score.push(b.ground(x, y) - (blk ? 50 : 0) + r() * 0.05);
+  }
+  const rank = [0, 1, 2, 3].sort((p, q) => score[q] - score[p]), best = score[rank[0]];
+  P.doorSide = rank[0];
+  P.door2 = score[rank[1]] > best - 40 ? rank[1] : -1;   // a second door (big rooms) on the next best free side
+  if (best < gmax - 30) return P;                          // every side runs into another building: solid
+  P.F = Math.max(gmax, best) + 0.12;
+  P.C = Math.min(P.F + BCLEAR, b.top - 0.4);
+  if (P.C - P.F < 2.6) return P;
+  P.room = true;
+  T.openings(P, r);
+  // contents: along the walls, clear of the doors
+  const n = T.contents(P, r), doorPts = [];
+  for (const W of P.walls) for (const o of W.open) if (o.door) { const a = (o.a0 + o.a1) / 2; doorPts.push([b.cx + W.nx * W.off + W.tx * a, b.cy + W.ny * W.off + W.ty * a]); }
+  for (let k = 0, tries = 0; k < n && tries < 12; tries++) {
+    const kind = r() < 0.55 ? BITEM.CRATE : BITEM.BARREL, rad = kind === BITEM.CRATE ? 0.5 : 0.34;
+    const side = r() < 0.6, u = (r() * 2 - 1) * (hx - BWALL - rad - 0.15), v = (r() * 2 - 1) * (hy - BWALL - rad - 0.15);
+    const lu = side ? Math.sign(u || 1) * (hx - BWALL - rad - 0.08) : u, lv = side ? v : Math.sign(v || 1) * (hy - BWALL - rad - 0.08);
+    const x = b.cx + lu * c - lv * s, y = b.cy + lu * s + lv * c;
+    if (doorPts.some(([dx, dy]) => Math.hypot(dx - x, dy - y) < 2.2)) continue;
+    if (P.items.some(it => Math.hypot(it.x - x, it.y - y) < rad + 0.6)) continue;
+    P.items.push({ x, y, kind, yaw: b.yaw + (r() - 0.5) * 0.5, rad });
+    k++;
+  }
+  P.props = T.roof(P, r);
+  P.r = r;
+  return P;
+}
+/* mesh builder: node-local float32 positions (x - x0, y, -(y - y0)) */
+function bmesh(x0, y0) { return { x0, y0, p: new Float32Array(3 * 4096), n: new Float32Array(3 * 4096), a: new Float32Array(4 * 4096), b: new Float32Array(4 * 4096), i: new Uint32Array(6 * 4096), nv: 0, ni: 0 }; }
+function bgrow(M, nv, ni) {   // typed arrays that double when full (plain array pushes were most of the build time)
+  const g = (A, n) => { const B = new A.constructor(Math.max(n, A.length * 2)); B.set(A); return B; };
+  if ((M.nv + nv) * 4 > M.a.length) { const n = (M.nv + nv) * 2; M.p = g(M.p, n * 3); M.n = g(M.n, n * 3); M.a = g(M.a, n * 4); M.b = g(M.b, n * 4); }
+  if (M.ni + ni > M.i.length) M.i = g(M.i, (M.ni + ni) * 2);
+}
+function bvert(M, x, y, h, nx, nh, ny, k0, k1, kind, seed, b0, b1, b2, b3) {
+  const v = M.nv++, o3 = v * 3, o4 = v * 4;
+  M.p[o3] = x - M.x0; M.p[o3 + 1] = h; M.p[o3 + 2] = -(y - M.y0);
+  M.n[o3] = nx; M.n[o3 + 1] = nh; M.n[o3 + 2] = -ny;
+  M.a[o4] = k0; M.a[o4 + 1] = k1; M.a[o4 + 2] = kind; M.a[o4 + 3] = seed;
+  M.b[o4] = b0; M.b[o4 + 1] = b1; M.b[o4 + 2] = b2; M.b[o4 + 3] = b3;
+}
+// one quad from 4 world corners (x, y, h) in order, with face normal (nx, nh, ny world), wall coords per corner
+function bquad(M, P4, nx, nh, ny, kind, seed, att) {
+  bgrow(M, 4, 6);
+  const base = M.nv;
+  for (let q = 0; q < 4; q++) {
+    const t = att ? att[q] : null;
+    bvert(M, P4[q][0], P4[q][1], P4[q][2], nx, nh, ny, t ? t[0] : 0, t ? t[1] : 0, kind, seed, att ? att.halfL : 0, att ? att.moss : 0, att ? att.top : 0, att ? att.paint : 0);
+  }
+  // winding from the geometry, so the front face always matches the normal (world y is scene -Z: easy to get wrong)
+  const P = M.p, o = base * 3, ax = P[o + 3] - P[o], ay = P[o + 4] - P[o + 1], az = P[o + 5] - P[o + 2], bx = P[o + 6] - P[o], by = P[o + 7] - P[o + 1], bz = P[o + 8] - P[o + 2];
+  const d = (ay * bz - az * by) * nx + (az * bx - ax * bz) * nh + (ax * by - ay * bx) * -ny, I = M.i, j = M.ni;
+  if (d >= 0) { I[j] = base; I[j + 1] = base + 1; I[j + 2] = base + 2; I[j + 3] = base; I[j + 4] = base + 2; I[j + 5] = base + 3; }
+  else { I[j] = base; I[j + 1] = base + 2; I[j + 2] = base + 1; I[j + 3] = base; I[j + 4] = base + 3; I[j + 5] = base + 2; }
+  M.ni += 6;
+}
+// rectangle on a wall plane: a0..a1 along, h0..h1 height, depth offset from the wall centre line (outward +)
+function bwallRect(M, ox, oy, W, a0, a1, h0, h1, depth, face, kind, seed, att, F) {
+  const px = (a, d) => ox + W.tx * a + W.nx * d, py = (a, d) => oy + W.ty * a + W.ny * d;
+  const sg = face;   // +1 faces out (normal n), -1 faces in
+  const A = sg > 0 ? [a0, a1] : [a1, a0];
+  const P4 = [[px(A[0], depth), py(A[0], depth), h0], [px(A[1], depth), py(A[1], depth), h0], [px(A[1], depth), py(A[1], depth), h1], [px(A[0], depth), py(A[0], depth), h1]];
+  if (att) { const at = [[A[0], h0 - F], [A[1], h0 - F], [A[1], h1 - F], [A[0], h1 - F]]; at.halfL = att.halfL; at.moss = att.moss; at.top = att.top; at.paint = att.paint; att = at; }
+  bquad(M, P4, W.nx * sg, 0, W.ny * sg, kind, seed, att);
+}
+// horizontal rectangle (u/v half sizes around a world centre, rotated), facing up (+1) or down (-1)
+function bflat(M, cx, cy, c, s, hu, hv, h, up, kind, seed, att) {
+  const pt = (u, v) => [cx + u * c - v * s, cy + u * s + v * c, h];
+  const P4 = up > 0 ? [pt(-hu, -hv), pt(hu, -hv), pt(hu, hv), pt(-hu, hv)] : [pt(-hu, -hv), pt(-hu, hv), pt(hu, hv), pt(hu, -hv)];
+  bquad(M, P4, 0, up, 0, kind, seed, att);
+}
+// oriented box (no bottom face)
+function bbox(M, cx, cy, h0, hu, hv, ht, yaw, kind, seed, pitch) {
+  const c = Math.cos(yaw), s = Math.sin(yaw), tilt = pitch || 0;
+  const pt = (u, v, z) => [cx + u * c - v * s, cy + u * s + v * c, h0 + z + u * tilt];
+  const faces = [[[-1, -1], [1, -1], 0, -1], [[1, -1], [1, 1], 1, 0], [[1, 1], [-1, 1], 0, 1], [[-1, 1], [-1, -1], -1, 0]];
+  for (const [A, Bp, nu, nv] of faces) {
+    const P4 = [pt(A[0] * hu, A[1] * hv, 0), pt(Bp[0] * hu, Bp[1] * hv, 0), pt(Bp[0] * hu, Bp[1] * hv, ht), pt(A[0] * hu, A[1] * hv, ht)];
+    bquad(M, P4, nu * c - nv * s, 0, nu * s + nv * c, kind, seed);
+  }
+  bquad(M, [pt(-hu, -hv, ht), pt(hu, -hv, ht), pt(hu, hv, ht), pt(-hu, hv, ht)], 0, 1, 0, kind, seed);
+}
+// octagonal barrel
+function bbarrel(M, cx, cy, h0, r, ht, kind, seed) {
+  const N = 8, ring = [];
+  for (let k = 0; k < N; k++) { const a = (k + 0.5) * Math.PI * 2 / N; ring.push([Math.cos(a), Math.sin(a)]); }
+  for (let k = 0; k < N; k++) {
+    const A = ring[k], Bq = ring[(k + 1) % N], m = (k + 1) * Math.PI * 2 / N;
+    bquad(M, [[cx + A[0] * r, cy + A[1] * r, h0], [cx + Bq[0] * r, cy + Bq[1] * r, h0], [cx + Bq[0] * r, cy + Bq[1] * r, h0 + ht], [cx + A[0] * r, cy + A[1] * r, h0 + ht]], Math.cos(m), 0, Math.sin(m), kind, seed);
+  }
+  bgrow(M, N, (N - 2) * 3);
+  const base = M.nv;
+  for (let k = 0; k < N; k++) bvert(M, cx + ring[k][0] * r, cy + ring[k][1] * r, h0 + ht, 0, 1, 0, 0, 0, kind, seed, 0, 0, 0, 0);
+  for (let k = 1; k < N - 1; k++) { M.i[M.ni++] = base; M.i[M.ni++] = base + k; M.i[M.ni++] = base + k + 1; }
+}
+/* emit a planned building into M; wall boxes for physics into WB (node-local centre x, y, c, s, hx, hy) */
+function bldEmit(P, M, WB) {
+  const b = P.b, sd = (b.seed % 997) / 997, top = b.top, base = b.base;
+  const att = (W, paint) => ({ halfL: W.L / 2, moss: b.moss, top: top - P.F, paint });
+  if (!P.room) {   // solid box: painted windows on every floor
+    const F = Math.max(base + 1.5, top - Math.max(1, Math.round((top - base - 1.5) / BFLOOR)) * BFLOOR - 0.6);
+    for (const W of P.walls) bwallRect(M, b.cx + W.nx * W.off, b.cy + W.ny * W.off, W, -W.L / 2, W.L / 2, base, top + BLIP, 0, 1, BK.WALL, sd, att(W, 1), F);
+    bldRoof(P, M, sd);
+    return;
+  }
+  const F = P.F, Cl = P.C, T = BWALL;
+  for (let k = 0; k < 4; k++) {
+    const W = P.walls[k], ox = b.cx + W.nx * W.off, oy = b.cy + W.ny * W.off, L2 = W.L / 2, ins = L2 - T;
+    const ops = W.open.slice().sort((p, q) => p.a0 - q.a0);
+    // outer face (base .. roof lip) and inner face (floor .. ceiling), cut around the openings
+    const cut = (a0, a1, h0, h1, depth, face, kind, at) => {
+      let a = a0;
+      for (const o of ops) {
+        if (o.a1 <= a0 || o.a0 >= a1) continue;
+        if (o.a0 > a) bwallRect(M, ox, oy, W, a, o.a0, h0, h1, depth, face, kind, sd, at, F);
+        if (F + o.y0 > h0) bwallRect(M, ox, oy, W, o.a0, o.a1, h0, F + o.y0, depth, face, kind, sd, at, F);
+        if (F + o.y1 < h1) bwallRect(M, ox, oy, W, o.a0, o.a1, F + o.y1, h1, depth, face, kind, sd, at, F);
+        a = o.a1;
+      }
+      if (a < a1) bwallRect(M, ox, oy, W, a, a1, h0, h1, depth, face, kind, sd, at, F);
+    };
+    cut(-L2, L2, base, top + BLIP, 0, 1, BK.WALL, att(W, 0));
+    cut(-ins, ins, F, Cl, -T, -1, BK.INNER, att(W, 0));
+    // reveals, boards and door steps
+    for (const o of ops) {
+      const y0 = F + o.y0, y1 = F + o.y1, px = (a, d) => ox + W.tx * a + W.nx * d, py = (a, d) => oy + W.ty * a + W.ny * d;
+      const jamb = (a, sg) => bquad(M, [[px(a, 0), py(a, 0), y0], [px(a, -T), py(a, -T), y0], [px(a, -T), py(a, -T), y1], [px(a, 0), py(a, 0), y1]].map((v, i, A) => sg > 0 ? v : A[[1, 0, 3, 2][i]]), W.tx * sg, 0, W.ty * sg, BK.PLAIN, sd);
+      jamb(o.a0, 1); jamb(o.a1, -1);
+      bquad(M, [[px(o.a0, 0), py(o.a0, 0), y1], [px(o.a1, 0), py(o.a1, 0), y1], [px(o.a1, -T), py(o.a1, -T), y1], [px(o.a0, -T), py(o.a0, -T), y1]], 0, -1, 0, BK.PLAIN, sd);
+      bquad(M, [[px(o.a0, -T), py(o.a0, -T), y0], [px(o.a1, -T), py(o.a1, -T), y0], [px(o.a1, 0), py(o.a1, 0), y0], [px(o.a0, 0), py(o.a0, 0), y0]], 0, 1, 0, BK.PLAIN, sd);
+      if (o.board) { bwallRect(M, ox, oy, W, o.a0, o.a1, y0, y1, -T * 0.4, 1, BK.WOOD, sd); bwallRect(M, ox, oy, W, o.a0, o.a1, y0, y1, -T * 0.6, -1, BK.WOOD + BK.INSIDE, sd); }
+      if (o.door) {   // a concrete step down to the ground outside
+        const am = (o.a0 + o.a1) / 2, gx = px(am, 0.55), gy = py(am, 0.55), g = b.ground(gx, gy);
+        if (F - g > 0.18) bbox(M, gx, gy, Math.min(g, F) - 0.5, 0.55, BDOOR_W / 2 + 0.2, F - Math.min(g, F) + 0.5 - 0.02, Math.atan2(W.ny, W.nx), BK.PLAIN, sd);
+      }
+    }
+    // physics: wall pieces between the doors
+    const doors = ops.filter(o => o.door);
+    let a = -L2;
+    const push = (a0, a1) => { if (a1 - a0 < 0.05) return; const am = (a0 + a1) / 2, cx = ox + W.tx * am - W.nx * T / 2, cy = oy + W.ty * am - W.ny * T / 2; WB.push(cx - M.x0, cy - M.y0, W.tx, W.ty, (a1 - a0) / 2, T / 2); };
+    for (const o of doors) { push(a, o.a0); a = o.a1; }
+    push(a, L2);
+  }
+  // floor and ceiling
+  bflat(M, b.cx, b.cy, P.c, P.s, P.hx - T, P.hy - T, F, 1, BK.FLOOR, sd);
+  bflat(M, b.cx, b.cy, P.c, P.s, P.hx - T, P.hy - T, Cl, -1, BK.INNER, sd);
+  // contents
+  for (const it of P.items) {
+    if (it.kind === BITEM.CRATE) bbox(M, it.x, it.y, F, 0.42, 0.36, 0.72, it.yaw, BK.WOOD + BK.INSIDE, sd);
+    else bbarrel(M, it.x, it.y, F, 0.3, 0.92, BK.METAL + BK.INSIDE, sd);
+  }
+  bldRoof(P, M, sd);
+}
+/* roof: gravel inside a lip, and some clutter */
+function bldRoof(P, M, sd) {
+  const b = P.b, top = b.top, c = P.c, s = P.s, ti = BLIPT;
+  bflat(M, b.cx, b.cy, c, s, P.hx - ti, P.hy - ti, top, 1, BK.ROOF, sd, { halfL: 0, moss: b.moss, top: 0, paint: 0 });
+  for (const W of P.walls) {   // lip: top and inner face
+    const ox = b.cx + W.nx * W.off, oy = b.cy + W.ny * W.off, L2 = W.L / 2, px = (a, d) => ox + W.tx * a + W.nx * d, py = (a, d) => oy + W.ty * a + W.ny * d;
+    bquad(M, [[px(-L2, -ti), py(-L2, -ti), top + BLIP], [px(L2, -ti), py(L2, -ti), top + BLIP], [px(L2, 0), py(L2, 0), top + BLIP], [px(-L2, 0), py(-L2, 0), top + BLIP]], 0, 1, 0, BK.PLAIN, sd, { halfL: 0, moss: b.moss, top: 0, paint: 0 });
+    bwallRect(M, ox, oy, W, -L2 + ti, L2 - ti, top, top + BLIP, -ti, -1, BK.PLAIN, sd);
+  }
+  const pr = P.props; if (!pr) return;
+  const r = P.r, spot = (m) => { const u = (r() * 2 - 1) * Math.max(0, P.hx - ti - m), v = (r() * 2 - 1) * Math.max(0, P.hy - ti - m); return [b.cx + u * c - v * s, b.cy + u * s + v * c]; };
+  if (P.hx < 2.2 || P.hy < 2.2) return;
+  for (let k = 0; k < pr.ac; k++) {   // AC units: some knocked over, one with its fan box beside it
+    const [x, y] = spot(1.2), fallen = r() < 0.3;
+    bbox(M, x, y, top, 0.7, 0.55, fallen ? 0.9 : 1.05, b.yaw + (r() - 0.5) * 0.3, BK.METAL, sd, fallen ? 0.25 : 0);
+    if (r() < 0.5) bbox(M, x + 1.3 * c, y + 1.3 * s, top, 0.25, 0.25, 0.4, b.yaw, BK.METAL, sd);
+  }
+  for (let k = 0; k < pr.vent; k++) { const [x, y] = spot(0.6); bbox(M, x, y, top, 0.18, 0.18, 0.55 + r() * 0.5, b.yaw, BK.METAL, sd); bbox(M, x, y, top + 0.6, 0.3, 0.3, 0.06, b.yaw, BK.METAL, sd); }
+  if (pr.hatch) {     // roof access: a small concrete hut with a metal door
+    const [x, y] = spot(1.8);
+    bbox(M, x, y, top, 1.1, 1.0, 2.4, b.yaw, BK.PLAIN, sd);
+    const dx = x + (1.1 + 0.02) * c, dy = y + (1.1 + 0.02) * s;
+    bquad(M, [[dx + 0.45 * s, dy - 0.45 * c, top + 0.05], [dx - 0.45 * s, dy + 0.45 * c, top + 0.05], [dx - 0.45 * s, dy + 0.45 * c, top + 2.05], [dx + 0.45 * s, dy - 0.45 * c, top + 2.05]], c, 0, s, BK.DOOR, sd);
+  }
+}
+C.bldPlan = bldPlan; C.bldEmit = bldEmit;
+
 C.buildNode = function (level, ix, iy) {
   const z0 = ZQ, v0 = VZ; ZQ = LIVE.on ? ZT[level] : -1; VZ = ZVL[Math.min(level, 3)];
   try { return buildNode0(level, ix, iy); } finally { ZQ = z0; VZ = v0; }
@@ -1774,6 +2040,43 @@ function buildNode0(level, ix, iy) {
     }
   }
   if (B.length) { out.bld = new Float32Array(B); out.transfer.push(out.bld.buffer); }
+  // level 0: real buildings (walkable ground floor, roof, contents); far levels instance plain boxes in main.js
+  if (B.length && level === 0) {
+    const M = bmesh(x0, y0), WBx = [], BI = new Float32Array(B.length / 9 * 4), IT = [], DR = [];
+    const MOSS = { [HOTDES]: 0, [COLDDES]: 0.05, [STEPPE]: 0.15, [MED]: 0.3, [HUMID]: 0.75, [OCEANIC]: 1, [CONT]: 0.6, [SUBARC]: 0.55, [TUNDRA]: 0.3 };
+    const inOther = (x, y, self) => {   // inside another building of this node (procedural lots can overlap)
+      for (let k = 0; k < B.length; k += 9) {
+        if (k === self * 9) continue;
+        const c = Math.cos(B[k + 3]), s = Math.sin(B[k + 3]), ex = x - (x0 + B[k]), ey = y - (y0 - B[k + 2]);
+        if (Math.abs(ex * c + ey * s) < B[k + 4] / 2 && Math.abs(-ex * s + ey * c) < B[k + 5] / 2) return true;
+      }
+      return false;
+    };
+    for (let q = 0, o = 0; o < B.length; q++, o += 9) {
+      BI[q * 4] = -1e9;
+      if (B[o + 7] === 2) continue;   // pump canopy: instanced
+      const cx = x0 + B[o], cy = y0 - B[o + 2], w = B[o + 4], d = B[o + 5], yaw = B[o + 3];
+      const vi = clamp(Math.round((cy - y0) / dx), 0, res) * (res + 1) + clamp(Math.round((cx - x0) / dx), 0, res);
+      const b = { cx, cy, yaw, w, d, base: B[o + 1], top: B[o + 1] + B[o + 6], seed: (hash2(Math.round(cx * 4), Math.round(cy * 4), 201) * 16777216) | 0,
+        moss: MOSS[clim[vi]] ?? 0.4, ground: gridH, blocked: (x, y) => (LB.length > 0 && inBuilding(x, y, 0)) || inOther(x, y, q) };
+      const P = bldPlan('block', b), w0 = WBx.length / 6;
+      bldEmit(P, M, WBx);
+      if (P.room) {
+        BI[q * 4] = P.F; BI[q * 4 + 1] = P.C; BI[q * 4 + 2] = w0; BI[q * 4 + 3] = WBx.length / 6 - w0;
+        for (const it of P.items) IT.push(it.x - x0, it.y - y0, P.F, it.kind, it.yaw, q);
+        for (const W of P.walls) for (const op of W.open) if (op.door) { const a = (op.a0 + op.a1) / 2; DR.push(cx + W.nx * W.off + W.tx * a - x0, cy + W.ny * W.off + W.ty * a - y0, W.nx, W.ny, P.F, q); }
+      }
+    }
+    if (M.nv) {
+      const nor = new Int8Array(M.nv * 3); for (let k = 0; k < M.nv * 3; k++) nor[k] = Math.round(M.n[k] * 127);
+      out.bmesh = { pos: M.p.slice(0, M.nv * 3), nor, ba: M.a.slice(0, M.nv * 4), bb: M.b.slice(0, M.nv * 4), idx: M.i.slice(0, M.ni) };
+      out.transfer.push(out.bmesh.pos.buffer, out.bmesh.nor.buffer, out.bmesh.ba.buffer, out.bmesh.bb.buffer, out.bmesh.idx.buffer);
+    }
+    // bint per building: floor, ceiling, first wall box, wall box count (floor -1e9: solid). bdoor: x, y (node-local
+    // world metres), outward normal, floor, building index. bitems: x, y, floor, item kind (BITEM), yaw, building index.
+    out.bint = BI; out.bwall = new Float32Array(WBx); out.bitems = new Float32Array(IT); out.bdoor = new Float32Array(DR);
+    out.transfer.push(BI.buffer, out.bwall.buffer, out.bitems.buffer, out.bdoor.buffer);
+  }
 
   /* ---- wrecks, poles, wires (near) ---- */
   if (roads && roads.n && level <= 1) {

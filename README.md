@@ -24,7 +24,7 @@ real elevation (AWS Terrain Tiles, ~15–30 m), real roads including dirt tracks
 |---|---|---|---|
 | Relief | AWS Terrain Tiles (Terrarium PNG; USGS 3DEP, SRTM, ETOPO1 …) | z13 ≈ 15 m near you, coarser zooms for far LODs | Bare-earth DEM, so roads sit on their real grades and bridges span real valleys. Procedural detail shrinks to wheel-scale lumps. |
 | Roads | OpenStreetMap (OpenMapTiles schema, OpenFreeMap z14/z13 tiles) | exact | Interstates as two one-way carriageways, highways, streets, dirt tracks. Road height = DEM smoothed over ~40 m (without the procedural lumps); bridges run straight between their abutments; names and shields from route refs. |
-| Buildings | OSM footprints | exact | Each footprint becomes a husk on its minimum-area rectangle, mapped height where known. |
+| Buildings | OSM footprints | exact | Each footprint becomes a concrete building on its minimum-area rectangle, mapped height where known (see Buildings below). |
 | Fuel stations | OSM `amenity=fuel` | exact | Pump canopy beside the nearest road. |
 | Ground cover | OSM `landcover` (z14) + 17 baked salt flats and playas | exact | Sand, rock, wetland, wood, scrub, grass, farmland, ice, salt, clay: plants, ground colour, tyre grip. |
 | Water | OSM `water` polygons (sea, lakes, rivers, ponds) and `waterway` lines (rivers, canals, streams) | exact | Level from the DEM (lakes and big rivers are flat in it), sea at 0 m. Terrain carved under the water and lifted just above it at the shore (thin Keys islands stay dry). Retro tropical shader. Levels 0..3 of the quadtree; far away the baked lakes and sea. |
@@ -37,7 +37,7 @@ real elevation (AWS Terrain Tiles, ~15–30 m), real roads including dirt tracks
 | Climate / biome | Köppen-Geiger raster (kgcpy) | 1/36° (~3 km) | Biome groups, plus rules for the Great Plains prairie, Appalachian hardwoods, PNW rainforest, Sonoran saguaros, Mojave Joshua trees, Keys palms. Snow line and tree line from latitude and altitude. |
 | Highways | Natural Earth 10m roads | 313,000 km of US Interstates, US and state routes | Bake step pulls each road sideways into valleys and passes (like a surveyor), adds switchbacks where the grade is too steep, then runtime splines, grade-limited profiles, cuts, fills, bridges. |
 | Rivers, lakes, coast | Natural Earth 10m, ETOPO ocean mask | – | Carved channels, lake levels, sea level only where connected to the ocean (Death Valley stays dry at −86 m). |
-| Towns | Natural Earth populated places (679 US) | – | Concrete husks on a lot grid, street-aligned, towers in big city cores; gas stations; procedural hamlets every ~7 km cell along roads. |
+| Towns | Natural Earth populated places (679 US) | – | Concrete buildings on a lot grid, street-aligned, towers in big city cores; gas stations; procedural hamlets every ~7 km cell along roads. |
 | States | Natural Earth admin-1 | – | "Welcome to …" signs. |
 
 Projection: spherical Lambert Conformal Conic (33°N/45°N), the standard US map projection; scale error < 2% across the lower 48.
@@ -51,7 +51,7 @@ js/core.js       world core, shared by workers and main thread (deterministic)
                  - natural(x,y): real relief + procedural detail
                  - dense road/river splines, block-wise height profiles
                  - buildNode(level, ix, iy): terrain mesh, roads, bridges, water,
-                   vegetation, husks, wrecks, telephone poles/wires
+                   vegetation, buildings (level 0: walkable ground floors), wrecks, poles/wires
 js/worker.js     builds quadtree nodes off the main thread
 js/fetcher.js    live map data: downloads + caches tiles, decodes Terrarium PNGs and
                  Mapbox vector tiles into compact arrays for the cores; also renders the
@@ -75,15 +75,35 @@ Key ideas:
 - **Atmosphere.** Sky and volumetric cumulus are ray-marched into a cubemap, one face per frame (`GL_CLOUDS`); the dome adds sun, moon and stars through the cloud transmittance, and the cube feeds the PMREM environment. Palette keyframes by sun height (`SKYK`: deep blue day, golden hour, furnace sunset, blood-red and violet dusk), weather by biome (`WODDS`: Pacific Northwest mist and rain, desert haze and dust, plains cumulus) with fog moods (`MOOD`: teal mist, amber haze), rain streaks, height fog with the sun glowing through it, day/night with real sun position for the latitude.
 - **Post.** The scene renders into a half-float target with MSAA; one pass does light shafts, radial speed blur, ACES, saturation/vibrance, S-curve, split toning, vignette and dither (`postMat`, values set in `updateAtmosphere`). Very low skips it. Speed also widens the FOV, pulls the camera back, shakes it and draws wind streaks.
 
+## Buildings
+
+Every footprint (live OSM or a procedural town lot) is a plain concrete box of its real size. Near you (quadtree
+level 0, `bldPlan()` / `bldEmit()` in `js/core.js`) it is a real building:
+
+- **Ground floor you can walk into:** walls with window holes (some boarded), at least one door (two in big
+  buildings) on the side where the ground is highest and no other building stands in the way, a concrete step
+  where the floor is above the ground, floor slab, ceiling. Dim inside: take the flashlight (L on foot).
+- **Upper floors are solid.** The shader (`GL_BLD` in `js/main.js`) paints their windows on the same columns as
+  the real holes below: blacked out, boarded, shuttered or shattered, picked per window.
+- **Roof:** gravel inside a small lip; sometimes broken AC units (some knocked over), vents, a roof-access hut.
+- **Contents:** 0..4 crates and barrels on the ground floor; hold E to open them (`LOOT_TABLES` in `js/main.js`).
+  They replace the old "search the husk".
+- **Look:** procedural board-formed concrete (joints, tie holes, rain streaks, grime), gravel roofs, moss by
+  climate (none in deserts, most in the Pacific Northwest), old paint on the inner walls.
+- **Physics:** the truck hits the whole box. On foot the ground floor has walls with door gaps, the floor slab and
+  the ceiling (`roomAt()`, `collideFoot()`); containers are obstacles.
+
+Further away the same boxes are instanced with the same shader (no interiors, windows painted on every floor).
+
 ## Controls
 
-W A S D / arrows drive · Space handbrake · H parking brake · Q power mode · X get out / in (on foot: first person, Shift run, Space jump, E search) · Z fly (noclip; mouse wheel sets speed up to 3 km/s, Space up, Ctrl down) · E search / collect water · F jerry can · B drink · V repair · R recover · C camera · I washer and wipers · L lights · N radio · M atlas · P hide HUD · G quick menu · Esc pause. Gamepad supported (B toggles power mode). In the atlas (M), click to set a waypoint (or type coordinates such as `36.998, -110.098`, `36°59'53"N 110°5'54"W`, or a town name), then drop the truck at the nearest road or exactly at the waypoint for off-road exploring. Zoom with the wheel, a trackpad pinch, the + / − buttons or keys; ◎ centres on you. Map styles: Atlas (our relief, OSM water and roads, works offline for places you have been), Roads (Esri street map: street, town and feature names), Topo (Esri topographic) and Satellite (Esri imagery, with an optional roads-and-places labels overlay). The atlas is Web Mercator; its own tiles are rendered in the fetcher worker from the Terrarium and OpenMapTiles tiles of the same z/x/y. Settings can turn off collisions with trees and rocks. Water slows the truck; in deep water it floats and paddles slowly (an arcade boat). E at a lake, river or stream collects and boils water (sea water is not drinkable).
+W A S D / arrows drive · Space handbrake · H parking brake · Q power mode · X get out / in (on foot: first person, Shift run, Space jump, E search, L flashlight) · Z fly (noclip; mouse wheel sets speed up to 3 km/s, Space up, Ctrl down) · E search / collect water · F jerry can · B drink · V repair · R recover · C camera · I washer and wipers · L lights · N radio · M atlas · P hide HUD · G quick menu · Esc pause. Gamepad supported (B toggles power mode). In the atlas (M), click to set a waypoint (or type coordinates such as `36.998, -110.098`, `36°59'53"N 110°5'54"W`, or a town name), then drop the truck at the nearest road or exactly at the waypoint for off-road exploring. Zoom with the wheel, a trackpad pinch, the + / − buttons or keys; ◎ centres on you. Map styles: Atlas (our relief, OSM water and roads, works offline for places you have been), Roads (Esri street map: street, town and feature names), Topo (Esri topographic) and Satellite (Esri imagery, with an optional roads-and-places labels overlay). The atlas is Web Mercator; its own tiles are rendered in the fetcher worker from the Terrarium and OpenMapTiles tiles of the same z/x/y. Settings can turn off collisions with trees and rocks. Water slows the truck; in deep water it floats and paddles slowly (an arcade boat). E at a lake, river or stream collects and boils water (sea water is not drinkable).
 
 The quick menu (G) stays open while you drive. It sets the time of day and time speed, locks the weather (Auto hands it back to the biome), toggles God mode (no truck damage, no fuel use; remembered), spawns the truck in front of you or on the nearest road (any real road, tracks included; a road more than 1.5 km away loads the world there first), and has dev tools: refill supplies, fly, spawn or clear raiders, hide the HUD, copy lat/lon, and a readout of position, fps, render scale, nodes and pending map tiles.
 
 ## Testing
 
-- `node test_core.js` – builds nodes at known places and prints timings and counts, checks that the road surface under the wheels has no steps on grades, then runs offline checks of the live path with synthetic tiles (bridge across a tile cut, determinism, overpass physics). Without Node, on macOS: `jsc test_core.js -- <dir with dem.bin layers.bin lines.bin>` (`jsc` lives in `/System/Library/Frameworks/JavaScriptCore.framework/Versions/Current/Helpers/`).
+- `node test_core.js` – builds nodes at known places and prints timings and counts, checks that the road surface under the wheels has no steps on grades, then runs offline checks of the live path with synthetic tiles (bridge across a tile cut, determinism, overpass physics, ground cover, water), and checks buildings (every room has a door that is a real gap, containers inside on the floor, triangle winding, determinism). Without Node, on macOS: `jsc test_core.js -- <dir with dem.bin layers.bin lines.bin>` (`jsc` lives in `/System/Library/Frameworks/JavaScriptCore.framework/Versions/Current/Helpers/`).
 - `python3 tools/handling.py [lon,lat] [tests]` – handling manoeuvres (spins, flips, handbrake, top speed, climbs). `python3 tools/ride.py "lon,lat;…"` – ride comfort on real roads.
 - `python3 tools/cdp.py look <lon,lat> <out.png> [--sim s] [--cam c] [--hour h] [--clear 1] [--live 0|1] [--exact 1] [--view h,yaw,pitch] [--js code]` – screenshot after a scripted drive. Python standard library only, drives Chrome over the DevTools protocol (no Node needed). `--exact 1` drops the truck off-road at the exact point, `--view` flies a free camera h m above it (yaw in degrees from east, counter-clockwise; pitch negative = down), `--js` runs code (`D = window.__dl`) before the shot and prints its result. `CHROME_ARGS` passes extra flags, e.g. a host-resolver rule to test offline fallback. In a cloud sandbox: `CHROME=/opt/pw-browsers/chromium CHROME_ARGS="--no-sandbox --use-gl=swiftshader --enable-unsafe-swiftshader"`.
 - `node tools/live_probe.js <lon,lat> [levels]` – builds nodes from the REAL live tiles in Node (no browser): downloads what `C.liveNeeds` asks for (cached in the temp folder), decodes vector tiles with `js/fetcher.js` itself and prints water levels, depths, plants, roads and build times per level.
@@ -103,6 +123,7 @@ The quick menu (G) stays open while you drive. It sets the time of day and time 
 - Tunnels are driven over the top of the mountain (no terrain holes yet).
 - Bridges longer than 1.2 km are elevated over water but otherwise follow the DEM away from their ends.
 - Where some tiles failed to download, the baked map shows through with visible seams.
+- Buildings: only the ground floor is open. OSM footprints that overlap put walls inside each other's rooms; a door more than 1.8 m above the slope outside cannot be climbed. Some shadow acne on inner walls at low sun.
 - Dense forests reach ~1.5 M triangles on Medium (shadow pass included). On integrated GPUs use Low or Very low (no shadows, no post pass, smallest cloud cubemap). Resolution → Auto lowers the render scale (down to 60%) when the frame rate falls below ~42 fps.
 
 See `CLAUDE.md` for the roadmap to full-resolution live data.

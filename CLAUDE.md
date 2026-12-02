@@ -47,6 +47,28 @@ Original notes:
 - Skid marks (decals on the road ribbon), mud/snow tracks, deformable sand ruts near the player.
 - Force feedback / gamepad rumble.
 
+### 2b. Buildings (Dec 2026: concrete boxes, walkable ground floor)
+
+Done: every footprint is a concrete box; at level 0 the ground floor is walkable (windows, doors, floor, ceiling),
+upper windows are painted (blacked out, boarded, shuttered, shattered), gravel roofs with a lip and clutter, moss by
+climate, crates and barrels to loot, flashlight on foot. Code: `BUILDINGS` section in `js/core.js` (`BTYPES`,
+`bldPlan()`, `bldEmit()`), `GL_BLD` / `bldMat` / `roomAt()` / `LOOT_TABLES` in `js/main.js`.
+
+Keep these in mind (the code is laid out for them):
+
+- **More building types:** add an entry to `BTYPES` (`openings()`, `contents()`, `roof()`), pick the type in
+  buildNode0 from OSM tags (the fetcher would need to pass `class`/`subclass` from the `building` layer) or from
+  size and town role. Ideas: shop (wide front window, roller shutter), warehouse (big door, high hall), house
+  (pitched roof), gas station shop, church, grain elevator.
+- **More explorable parts:** stairs and upper floors (a plan gets `floors[]`, each with openings and a slab with a
+  stair hole; `roomAt()` becomes a list of slabs; painted windows become real on open floors), inner partition walls
+  (plan `partitions[]` -> more wall boxes), basements, rooftops reachable by the hatch.
+- **More loot:** add tables to `LOOT_TABLES` and containers to `BITEM` (lockers, desks, fridges, car trunks); pick
+  tables by building type and region. Ids come from positions, so looted state survives reloads.
+- **Custom baked structures:** a hand-made plan (walls, openings, contents, roof props) given to `bldEmit()`, placed
+  from a baked list at real positions like `SALT_FLATS` (landmarks: Golden Gate wreck, arch husk, ...).
+- Keep it deterministic (seeds from positions, `mulberry`), node-local float32, and physics from the same plan.
+
 ### 3. World life (still empty, but alive)
 
 - Weather fronts that move across the map; rain, snow, lightning, tumbleweeds, dust devils.
