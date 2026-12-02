@@ -40,12 +40,30 @@ What was built, and where it differs from the plan below:
 
 Known gaps:
 
-- **Bonneville salt flats are not in OSM landcover.** Real z13/z14 tiles there carry no polygon for them, so the
-  flats still get sagebrush. Fixing it needs a small hand-placed list of baked "salt" polygons (and a fast, hard
-  `SURF` entry); the live data cannot do it. The same is probably true for Black Rock and other playas.
+- ~~Bonneville salt flats are not in OSM landcover.~~ Fixed by baking: see "Baked salt flats" below.
 - Far levels (3+) have no cover: no plants there, and colours stay climate-only. z13 tiles are not mixed in.
 - Plants snap to the nearest half-cell sample, so a plant can sit up to ~1.6 m inside a polygon edge.
 - Keys: trees to the water are real `wood` polygons. The islands-too-narrow-for-the-DEM problem is Part B (shoreline).
+
+## Baked salt flats and playas (done, Dec 2026)
+
+OSM has no landcover polygon for most playas, so the 17 big US salt flats and dry lakes are baked in:
+Bonneville / Great Salt Lake Desert (one flat), Pilot Valley, Sevier Lake, Black Rock, Smoke Creek,
+Carson Sink, Alvord, Badwater, Racetrack, Soda Lake, Bristol, Cadiz, Rogers, Owens, Searles, Salt Basin (TX), Willcox.
+
+- `tools/salt_flats.py` traces each outline from Terrarium elevation: a hand-picked seed, the floor height
+  (most common height of the flat ground near the seed, or given), a flood fill within a height band around
+  the floor, clean-up, edge trace, smoothing and simplification (~70 m). It rewrites the `SALT_FLATS` block in
+  `js/core.js` (delta-coded 1e-4 degree points, ~26 KB) and writes previews to `/tmp/saltflats`.
+  To add a flat: add a line to `FLATS`, run it, check the preview, run `node test_core.js`.
+- Two kinds: salt crust (`COV_SALT`, white) and clay playa (`COV_PLAYA`, tan). They beat every live class, apply
+  at every node level (they are tens of km wide) and work without live data.
+- No plants; vertex colour; `aux.z`/`aux.w` (salt / clay share) drive the shader texture `GL_PLAYA` in
+  `js/main.js` (polygon pressure ridges for salt, mud cracks for clay, faded by pixel size).
+  `node tools/texture_preview.js` renders it to `shots/texture_*.png`.
+- Physics: `SURF[6]` salt and `SURF[7]` playa (hard, fast, slide a little), salt/tan dust.
+- Outlines follow the elevation data the game renders, so they include the flat mudflats around a crust,
+  and DEM fill artefacts (Pilot Valley and Alvord have straight edges in the source data).
 
 ## Part A: ground cover, original plan (est. 1 to 1.5 h)
 

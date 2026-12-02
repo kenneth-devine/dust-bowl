@@ -170,5 +170,26 @@ const L = [...C.LIVE.lines.values()].find(l => l.br), dl = C.dense(L);
 C.hAt(L, dl, dl.n - 1);
 check(isNaN(dl.h[dl.n - 1]), 'deck next to an unloaded tile is not cached');
 C.setLive(false);
+
+log('\nbaked salt flats and playas');
+{
+  const at = (lon, lat) => { const [x, y] = C.fwd(lon, lat); return C.coverAt(x, y); };
+  log('  flats', C.SALT_FLATS.length, 'points', C.bakedCov().xy.length / 2);
+  check(C.SALT_FLATS.length >= 15, 'at least 15 major flats baked in');
+  check(at(-113.84, 40.77) === C.COV.SALT, 'Bonneville speedway is salt crust');
+  check(at(-116.86, 36.30) === C.COV.SALT, 'Badwater Basin is salt crust');
+  check(at(-119.10, 40.85) === C.COV.PLAYA, 'Black Rock Desert is clay playa');
+  check(at(-111.89, 40.76) === 0, 'Salt Lake City is not a flat');
+  const [bx, by] = C.fwd(-113.84, 40.77);
+  check(C.surfaceAt(bx, by, 1287) === 6, 'surfaceAt: salt surface on the flat');
+  const nd = C.buildNode(0, Math.floor(bx / 256), Math.floor(by / 256));
+  const plants = (nd.veg || []).reduce((a, g) => a + g.n, 0);
+  let salt = 0, white = 0; for (let v = 0; v < nd.aux.length / 4; v++) { if (nd.aux[v * 4 + 2] > 200) salt++; if (nd.col[v * 4] > 170 && nd.col[v * 4 + 2] > 150) white++; }
+  log('  Bonneville node: plants', plants, 'salt vertices', salt, 'white vertices', white);
+  check(plants === 0 && salt > 1000 && white > 1000, 'Bonneville node: no plants, salt share and pale colour');
+  const far = C.buildNode(5, Math.floor(bx / 8192), Math.floor(by / 8192));
+  let fs = 0; for (let v = 0; v < far.aux.length / 4; v++) if (far.aux[v * 4 + 2] > 128) fs++;
+  check(fs > 100, 'far node (level 5) shows the flat too');
+}
 log(fails ? `\n${fails} check(s) FAILED` : '\nall checks passed');
 if (isNode && fails) process.exitCode = 1;

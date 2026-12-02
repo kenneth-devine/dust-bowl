@@ -72,6 +72,66 @@ float vn(vec2 p, float per){ vec2 i = floor(p), f = fract(p); vec2 u = f*f*(3.0-
   vec2 i1 = mod(i + 1.0, per); i = mod(i, per);
   return mix(mix(h21(i), h21(vec2(i1.x, i.y)), u.x), mix(h21(vec2(i.x, i1.y)), h21(i1), u.x), u.y); }
 `;
+/* salt flats and dry lakes. q: metres (wrapped every 8192 m by uOrg, so every grid here divides 8192);
+   fw: metres per pixel (fwidth), used to fade detail into its mean colour before it aliases.
+   Salt crust (Bonneville, Badwater): ~2 m polygons with raised white pressure ridges, fine cracks inside.
+   Clay playa (Black Rock, Alvord): ~1 m mud plates with dark cracks, smaller plates inside, lighter curled rims. */
+const GL_PLAYA = `
+vec2 plH(vec2 p){ vec3 p3 = fract(vec3(p.xyx) * vec3(.1031, .1030, .0973)); p3 += dot(p3, p3.yzx + 33.33); return fract((p3.xx + p3.yz) * p3.zy); }
+// Voronoi on a grid that repeats every per cells: x = distance to the nearest cell edge (cell units), y = cell hash
+vec2 plVor(vec2 p, float per, float jit){
+  vec2 i = floor(p), f = fract(p), mr = vec2(0.0), mc = vec2(0.0); float md = 8.0;
+  for (int y = -1; y <= 1; y++) for (int x = -1; x <= 1; x++) {
+    vec2 g = vec2(float(x), float(y)), c = mod(i + g, per), r = g + 0.5 + jit * (plH(c) - 0.5) - f;
+    float d = dot(r, r); if (d < md) { md = d; mr = r; mc = c; }
+  }
+  float ed = 8.0;
+  for (int y = -2; y <= 2; y++) for (int x = -2; x <= 2; x++) {
+    vec2 g = vec2(float(x), float(y)), c = mod(i + g, per), r = g + 0.5 + jit * (plH(c) - 0.5) - f;
+    vec2 dr = r - mr; if (dot(dr, dr) > 1e-5) ed = min(ed, dot(0.5 * (mr + r), normalize(dr)));
+  }
+  return vec2(ed, plH(mc).x);
+}
+// a line of width w (cell units) along the cell edges, antialiased; aa = pixel size in cell units
+float plLine(float ed, float w, float aa){ return 1.0 - smoothstep(w - aa, w + aa, ed); }
+vec3 saltCrust(vec2 q, float fw){
+  vec2 wq = q + 1.6 * vec2(vn(q * 0.125, 1024.0), vn(q * 0.125 + 31.0, 1024.0));      // bend the polygons
+  float big = vn(q * 0.0078125, 64.0), mid = vn(q * 0.0625, 512.0);
+  vec3 cell = mix(vec3(0.5, 0.46, 0.37), vec3(0.6, 0.55, 0.45), mid);                    // linear; the lighting is tuned for darker desert, so keep it below white
+  cell = mix(cell, vec3(0.38, 0.35, 0.28), smoothstep(0.62, 0.9, big) * 0.6);           // damp grey pans
+  float s1 = clamp(fw / 2.0, 0.0, 1.0), v1 = 1.0 - smoothstep(0.06, 0.3, s1);           // 2 m ridges
+  float s2 = clamp(fw / 0.5, 0.0, 1.0), v2 = 1.0 - smoothstep(0.08, 0.35, s2);          // 0.5 m cracks
+  vec3 c = cell;
+  if (v1 > 0.0) {
+    vec2 a = plVor(wq * 0.5, 4096.0, 0.85);
+    c *= 0.94 + 0.1 * a.y;                                                               // plate to plate tone
+    float ridge = plLine(a.x, 0.065, s1 * 0.75), halo = (1.0 - smoothstep(0.065, 0.26, a.x)) * (1.0 - ridge);
+    vec3 rc = vec3(0.74, 0.69, 0.58);
+    c = mix(c, c * 0.84, halo * halo * 0.7 * v1);                                       // soft shadow beside the ridge
+    c = mix(c, rc, ridge * v1);
+    c = mix(c, rc * 0.82, plLine(a.x, 0.012, s1 * 0.75) * v1 * 0.5);                     // hairline on the ridge top
+  }
+  if (v2 > 0.0) { vec2 b = plVor(wq * 2.0, 16384.0, 0.9); c = mix(c, c * 0.8, plLine(b.x, 0.03, s2 * 0.75) * v2 * 0.6); }
+  return mix(cell * (0.97 + 0.03 * (1.0 - v1)), c, max(v1, v2));
+}
+vec3 clayPlaya(vec2 q, float fw){
+  vec2 wq = q + 0.5 * vec2(vn(q * 0.25, 2048.0), vn(q * 0.25 + 17.0, 2048.0));
+  float big = vn(q * 0.0078125, 64.0), mid = vn(q * 0.0625, 512.0);
+  vec3 cell = mix(vec3(0.27, 0.21, 0.13), vec3(0.34, 0.27, 0.17), mid);
+  cell = mix(cell, vec3(0.42, 0.37, 0.27), smoothstep(0.55, 0.85, big) * 0.5);          // pale alkali patches
+  float s1 = clamp(fw / 1.0, 0.0, 1.0), v1 = 1.0 - smoothstep(0.05, 0.28, s1);          // 1 m plates
+  float s2 = clamp(fw / 0.25, 0.0, 1.0), v2 = 1.0 - smoothstep(0.06, 0.3, s2);          // 0.25 m plates
+  vec3 c = cell, crack = vec3(0.06, 0.05, 0.038);
+  if (v1 > 0.0) {
+    vec2 a = plVor(wq, 8192.0, 0.9);
+    c *= 0.9 + 0.18 * a.y;
+    c = mix(c, c * 1.18, (plLine(a.x, 0.14, s1) - plLine(a.x, 0.045, s1)) * v1 * 0.7); // curled, sun-bleached rims
+    c = mix(c, crack, plLine(a.x, 0.03, s1 * 0.75) * v1);
+  }
+  if (v2 > 0.0) { vec2 b = plVor(wq * 4.0, 32768.0, 0.9); c = mix(c, mix(c, crack, 0.6), plLine(b.x, 0.035, s2 * 0.75) * v2); }
+  return mix(cell * (0.95 + 0.02 * (1.0 - v1)), c, max(v1, v2));
+}
+`;
 const GL_ATMO = `
 uniform vec3 uSunDir; uniform vec3 uSunCol; uniform vec3 uZenith; uniform vec3 uHorizon; uniform vec3 uDustCol;
 uniform float uFogDen; uniform float uFogFall; uniform float uFogBase; uniform float uDust;
@@ -414,9 +474,9 @@ function updateCabLight(dt) {
 /* ---------------- materials ---------------- */
 const terrainMat = patch(new THREE.MeshStandardMaterial({ roughness: 0.96, metalness: 0, envMapIntensity: 0.9 }), {
   key: 'terrain',
-  vhead: 'attribute vec4 tcol; attribute vec2 aux; varying vec4 vCol; varying vec2 vAux; varying vec3 vN;',
+  vhead: 'attribute vec4 tcol; attribute vec4 aux; varying vec4 vCol; varying vec4 vAux; varying vec3 vN;',
   vbody: 'vCol = tcol; vAux = aux; vN = normal;',
-  fhead: 'varying vec4 vCol; varying vec2 vAux; varying vec3 vN;',
+  fhead: 'varying vec4 vCol; varying vec4 vAux; varying vec3 vN;' + GL_PLAYA,
   frag: (s) => s.replace('#include <color_fragment>', `
   {
     vec2 q = vW.xz + uOrg;
@@ -430,6 +490,11 @@ const terrainMat = patch(new THREE.MeshStandardMaterial({ roughness: 0.96, metal
     rock *= 0.82 + 0.22 * sin(vW.y * 0.85 + n2 * 4.0);
     float rk = smoothstep(0.2, 0.38, slope + (n1 - 0.5) * 0.12 + (n2 - 0.5) * 0.1);
     base = mix(base, rock, rk);
+    if (vAux.z + vAux.w > 0.004) {          // salt flats and dry lakes: polygon crust or mud cracks
+      float fw = length(fwidth(q));
+      base = mix(base, saltCrust(q, fw), vAux.z * (1.0 - rk));
+      base = mix(base, clayPlaya(q, fw), vAux.w * (1.0 - rk));
+    }
     float sn = vAux.x * smoothstep(0.5, 0.78, N.y + (n2 - 0.5) * 0.25);
     base = mix(base, vec3(0.78, 0.81, 0.86), sn);
     base = mix(base, vec3(0.03, 0.03, 0.032), vAux.y * 0.9);
@@ -974,7 +1039,7 @@ function buildNodeObjects(n, m) {
   geo.setAttribute('position', new THREE.BufferAttribute(m.pos, 3));
   geo.setAttribute('normal', new THREE.BufferAttribute(m.nor, 3, true));
   geo.setAttribute('tcol', new THREE.BufferAttribute(m.col, 4, true));
-  geo.setAttribute('aux', new THREE.BufferAttribute(m.aux, 2, true));
+  geo.setAttribute('aux', new THREE.BufferAttribute(m.aux, 4, true));
   geo.setIndex(new THREE.BufferAttribute(m.idx, 1));
   geo.computeBoundingSphere();
   const tm = new THREE.Mesh(geo, terrainMat);
@@ -1159,7 +1224,8 @@ function refreshCarRoads(wx, wy) {
 // Off-road keeps most of its forward grip, so hills can be climbed, but slides sideways more easily.
 const SURF = [ // grip, sideways share, rolling resistance, name
   { mu: 1.02, lat: 0.95, rr: 0.012, n: 'asphalt' }, { mu: 0.86, lat: 0.8, rr: 0.03, n: 'dirt' }, { mu: 0.74, lat: 0.76, rr: 0.06, n: 'sand' },
-  { mu: 0.56, lat: 0.8, rr: 0.04, n: 'snow' }, { mu: 0.86, lat: 0.8, rr: 0.035, n: 'grass' }, { mu: 0.6, lat: 0.7, rr: 0.085, n: 'mud' }];
+  { mu: 0.56, lat: 0.8, rr: 0.04, n: 'snow' }, { mu: 0.86, lat: 0.8, rr: 0.035, n: 'grass' }, { mu: 0.6, lat: 0.7, rr: 0.085, n: 'mud' },
+  { mu: 0.97, lat: 0.86, rr: 0.013, n: 'salt' }, { mu: 0.92, lat: 0.84, rr: 0.016, n: 'playa' }];   // salt flats and dry lakes: fast, hard, slide a bit
 const BOOST = 2.3;  // power mode: engine torque multiplier
 const GEARS = [-3.4, 3.3, 2.15, 1.5, 1.12, 0.86, 0.69], FINAL = 3.7;
 const _v1 = new THREE.Vector3(), _v2 = new THREE.Vector3(), _v3 = new THREE.Vector3(), _v4 = new THREE.Vector3(), _v5 = new THREE.Vector3(), _m3 = new THREE.Matrix3(), _q = new THREE.Quaternion();
@@ -3101,7 +3167,7 @@ function frame(now) {
       const p = _v3.copy(w.local).applyQuaternion(v.q).add(v.pos);
       const surf = v === truck ? (w.surf) : 1;
       if (surf !== 0 && sp > 4 && Math.random() < 0.35 + sp * 0.01) {
-        const c = surf === 2 ? [0.62, 0.48, 0.32] : surf === 3 ? [0.85, 0.87, 0.9] : surf === 4 ? [0.38, 0.33, 0.25] : surf === 5 ? [0.27, 0.23, 0.18] : [0.5, 0.42, 0.32];
+        const c = surf === 2 ? [0.62, 0.48, 0.32] : surf === 3 ? [0.85, 0.87, 0.9] : surf === 4 ? [0.38, 0.33, 0.25] : surf === 5 ? [0.27, 0.23, 0.18] : surf === 6 ? [0.9, 0.89, 0.86] : surf === 7 ? [0.72, 0.66, 0.56] : [0.5, 0.42, 0.32];
         particles.emit(p.x, p.y - 0.3, p.z, -v.v.x * 0.15 + (Math.random() - 0.5), 0.6 + Math.random(), -v.v.z * 0.15 + (Math.random() - 0.5), 1.6 + Math.random() * 1.6, 0.8, 3.5 + sp * 0.06, c[0], c[1], c[2], 0.32 + Math.min(0.3, sp * 0.008));
       } else if (surf === 0 && slip > 4 && Math.random() < 0.5) {
         particles.emit(p.x, p.y - 0.3, p.z, -v.v.x * 0.1, 0.5, -v.v.z * 0.1, 1.4, 0.6, 3.2, 0.7, 0.7, 0.72, 0.28);
