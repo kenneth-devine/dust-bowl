@@ -1,0 +1,750 @@
+{
+ "_about": "Container layouts (docs/INVENTORY.md sections 3-5). grid: [w, h] cells. slots: single-item mount slots with an allowedTag. loot: per container kind, `rolls` tries that each hit with chance `hit`; each entry {id, p (chance), n [min, max] stack, res [min, max] resource fraction}.",
+ "player": {
+  "backpack": {
+   "name": "Backpack",
+   "grid": [
+    6,
+    5
+   ]
+  },
+  "shoulder": {
+   "name": "Shoulder",
+   "slots": 1,
+   "allowedTag": "shoulder"
+  },
+  "hotbar": 5
+ },
+ "truck": {
+  "cab": {
+   "glovebox": {
+    "name": "Glovebox",
+    "grid": [
+     4,
+     2
+    ]
+   },
+   "passenger": {
+    "name": "Passenger seat",
+    "grid": [
+     3,
+     3
+    ]
+   },
+   "gunrack": {
+    "name": "Gun rack",
+    "slots": 2,
+    "allowedTag": "gun_rack"
+   }
+  },
+  "exterior": {
+   "bed": {
+    "name": "Truck bed",
+    "grid": [
+     10,
+     8
+    ]
+   },
+   "side_left": {
+    "name": "Left side rack",
+    "slots": 2,
+    "allowedTag": "side_rack"
+   },
+   "side_right": {
+    "name": "Right side rack",
+    "slots": 2,
+    "allowedTag": "side_rack"
+   },
+   "roof": {
+    "name": "Roof rack",
+    "slots": 4,
+    "allowedTag": "roof_rack"
+   },
+   "tools": {
+    "name": "Tool mounts",
+    "slots": 2,
+    "allowedTag": "tool_mount"
+   }
+  },
+  "heavyLoadKg": 300
+ },
+ "loot": {
+  "crate": {
+   "name": "Crate",
+   "grid": [
+    5,
+    4
+   ],
+   "rolls": 4,
+   "table": [
+    {
+     "id": "water_bottle",
+     "p": 0.4,
+     "n": [
+      1,
+      2
+     ],
+     "res": [
+      0,
+      1
+     ]
+    },
+    {
+     "id": "scrap_metal",
+     "p": 0.35,
+     "n": [
+      1,
+      2
+     ]
+    },
+    {
+     "id": "canned_beans",
+     "p": 0.2,
+     "n": [
+      1,
+      2
+     ]
+    },
+    {
+     "id": "canned_soup",
+     "p": 0.15,
+     "n": [
+      1,
+      1
+     ]
+    },
+    {
+     "id": "canned_vegetables",
+     "p": 0.12,
+     "n": [
+      1,
+      1
+     ]
+    },
+    {
+     "id": "canned_meat",
+     "p": 0.12,
+     "n": [
+      1,
+      1
+     ]
+    },
+    {
+     "id": "canned_peaches",
+     "p": 0.1,
+     "n": [
+      1,
+      1
+     ]
+    },
+    {
+     "id": "canned_tuna",
+     "p": 0.15,
+     "n": [
+      1,
+      2
+     ]
+    },
+    {
+     "id": "granola_bar",
+     "p": 0.2,
+     "n": [
+      1,
+      3
+     ]
+    },
+    {
+     "id": "crackers",
+     "p": 0.15,
+     "n": [
+      1,
+      2
+     ]
+    },
+    {
+     "id": "batteries",
+     "p": 0.2,
+     "n": [
+      1,
+      3
+     ]
+    },
+    {
+     "id": "duct_tape",
+     "p": 0.15,
+     "n": [
+      1,
+      1
+     ]
+    },
+    {
+     "id": "bandage",
+     "p": 0.15,
+     "n": [
+      1,
+      2
+     ]
+    },
+    {
+     "id": "painkillers",
+     "p": 0.08,
+     "n": [
+      1,
+      1
+     ]
+    },
+    {
+     "id": "first_aid_kit",
+     "p": 0.04,
+     "n": [
+      1,
+      1
+     ]
+    },
+    {
+     "id": "cassette_tape",
+     "p": 0.07,
+     "n": [
+      1,
+      1
+     ]
+    },
+    {
+     "id": "spray_red",
+     "p": 0.03,
+     "n": [
+      1,
+      1
+     ]
+    },
+    {
+     "id": "spray_white",
+     "p": 0.03,
+     "n": [
+      1,
+      1
+     ]
+    },
+    {
+     "id": "spray_black",
+     "p": 0.03,
+     "n": [
+      1,
+      1
+     ]
+    },
+    {
+     "id": "spray_blue",
+     "p": 0.03,
+     "n": [
+      1,
+      1
+     ]
+    },
+    {
+     "id": "spray_yellow",
+     "p": 0.03,
+     "n": [
+      1,
+      1
+     ]
+    },
+    {
+     "id": "spray_olive",
+     "p": 0.03,
+     "n": [
+      1,
+      1
+     ]
+    },
+    {
+     "id": "road_flare",
+     "p": 0.08,
+     "n": [
+      1,
+      2
+     ]
+    },
+    {
+     "id": "lighter",
+     "p": 0.06,
+     "n": [
+      1,
+      1
+     ],
+     "res": [
+      0.2,
+      1
+     ]
+    },
+    {
+     "id": "lighter_fluid",
+     "p": 0.04,
+     "n": [
+      1,
+      1
+     ]
+    },
+    {
+     "id": "coffee_tin",
+     "p": 0.05,
+     "n": [
+      1,
+      1
+     ],
+     "res": [
+      0.2,
+      1
+     ]
+    },
+    {
+     "id": "sponge",
+     "p": 0.05,
+     "n": [
+      1,
+      1
+     ]
+    },
+    {
+     "id": "wire_brush",
+     "p": 0.04,
+     "n": [
+      1,
+      1
+     ]
+    },
+    {
+     "id": "ammo_box_3006",
+     "p": 0.03,
+     "n": [
+      1,
+      1
+     ]
+    },
+    {
+     "id": "ammo_box_12g",
+     "p": 0.04,
+     "n": [
+      1,
+      1
+     ]
+    },
+    {
+     "id": "shells_12g",
+     "p": 0.06,
+     "n": [
+      2,
+      8
+     ]
+    },
+    {
+     "id": "ammo_3006",
+     "p": 0.05,
+     "n": [
+      2,
+      8
+     ]
+    },
+    {
+     "id": "flashlight",
+     "p": 0.04,
+     "n": [
+      1,
+      1
+     ],
+     "res": [
+      0,
+      1
+     ]
+    },
+    {
+     "id": "binoculars",
+     "p": 0.02,
+     "n": [
+      1,
+      1
+     ]
+    },
+    {
+     "id": "camera",
+     "p": 0.02,
+     "n": [
+      1,
+      1
+     ],
+     "res": [
+      0,
+      1
+     ]
+    },
+    {
+     "id": "rifle_scope",
+     "p": 0.01,
+     "n": [
+      1,
+      1
+     ]
+    }
+   ],
+   "hit": 0.5
+  },
+  "barrel": {
+   "name": "Barrel",
+   "grid": [
+    3,
+    4
+   ],
+   "rolls": 2,
+   "table": [
+    {
+     "id": "jerry_can",
+     "p": 0.35,
+     "n": [
+      1,
+      1
+     ],
+     "res": [
+      0.2,
+      1
+     ]
+    },
+    {
+     "id": "scrap_metal",
+     "p": 0.3,
+     "n": [
+      1,
+      2
+     ]
+    },
+    {
+     "id": "water_jug",
+     "p": 0.12,
+     "n": [
+      1,
+      1
+     ],
+     "res": [
+      0,
+      1
+     ]
+    },
+    {
+     "id": "firewood",
+     "p": 0.15,
+     "n": [
+      1,
+      1
+     ]
+    },
+    {
+     "id": "duct_tape",
+     "p": 0.1,
+     "n": [
+      1,
+      1
+     ]
+    },
+    {
+     "id": "lighter_fluid",
+     "p": 0.06,
+     "n": [
+      1,
+      1
+     ]
+    }
+   ],
+   "hit": 0.6
+  },
+  "wreck": {
+   "name": "Wreck",
+   "grid": [
+    5,
+    3
+   ],
+   "rolls": 3,
+   "fuel": [
+    0,
+    14
+   ],
+   "table": [
+    {
+     "id": "scrap_metal",
+     "p": 0.4,
+     "n": [
+      1,
+      2
+     ]
+    },
+    {
+     "id": "water_bottle",
+     "p": 0.2,
+     "n": [
+      1,
+      1
+     ],
+     "res": [
+      0,
+      1
+     ]
+    },
+    {
+     "id": "jerry_can",
+     "p": 0.08,
+     "n": [
+      1,
+      1
+     ],
+     "res": [
+      0,
+      0.7
+     ]
+    },
+    {
+     "id": "road_flare",
+     "p": 0.15,
+     "n": [
+      1,
+      3
+     ]
+    },
+    {
+     "id": "duct_tape",
+     "p": 0.1,
+     "n": [
+      1,
+      1
+     ]
+    },
+    {
+     "id": "cassette_tape",
+     "p": 0.08,
+     "n": [
+      1,
+      1
+     ]
+    },
+    {
+     "id": "road_atlas",
+     "p": 0.04,
+     "n": [
+      1,
+      1
+     ]
+    },
+    {
+     "id": "toolkit",
+     "p": 0.03,
+     "n": [
+      1,
+      1
+     ]
+    },
+    {
+     "id": "granola_bar",
+     "p": 0.12,
+     "n": [
+      1,
+      2
+     ]
+    },
+    {
+     "id": "crackers",
+     "p": 0.08,
+     "n": [
+      1,
+      1
+     ]
+    },
+    {
+     "id": "batteries",
+     "p": 0.1,
+     "n": [
+      1,
+      2
+     ]
+    },
+    {
+     "id": "sponge",
+     "p": 0.04,
+     "n": [
+      1,
+      1
+     ]
+    },
+    {
+     "id": "binoculars",
+     "p": 0.02,
+     "n": [
+      1,
+      1
+     ]
+    }
+   ],
+   "hit": 0.5
+  },
+  "raider": {
+   "name": "Raider buggy",
+   "grid": [
+    6,
+    4
+   ],
+   "rolls": 5,
+   "fuel": [
+    10,
+    20
+   ],
+   "table": [
+    {
+     "id": "scrap_metal",
+     "p": 0.8,
+     "n": [
+      2,
+      3
+     ]
+    },
+    {
+     "id": "water_bottle",
+     "p": 0.6,
+     "n": [
+      1,
+      2
+     ],
+     "res": [
+      0.5,
+      1
+     ]
+    },
+    {
+     "id": "shells_12g",
+     "p": 0.4,
+     "n": [
+      4,
+      12
+     ]
+    },
+    {
+     "id": "ammo_3006",
+     "p": 0.25,
+     "n": [
+      3,
+      10
+     ]
+    },
+    {
+     "id": "shotgun",
+     "p": 0.08,
+     "n": [
+      1,
+      1
+     ]
+    },
+    {
+     "id": "bolt_rifle",
+     "p": 0.04,
+     "n": [
+      1,
+      1
+     ]
+    },
+    {
+     "id": "canned_meat",
+     "p": 0.3,
+     "n": [
+      1,
+      2
+     ]
+    },
+    {
+     "id": "first_aid_kit",
+     "p": 0.1,
+     "n": [
+      1,
+      1
+     ]
+    },
+    {
+     "id": "crowbar",
+     "p": 0.1,
+     "n": [
+      1,
+      1
+     ]
+    },
+    {
+     "id": "hatchet",
+     "p": 0.08,
+     "n": [
+      1,
+      1
+     ]
+    }
+   ],
+   "hit": 0.9
+  }
+ },
+ "start": {
+  "_about": "the new-game loadout: container -> [id, n, resource fraction]",
+  "backpack": [
+   [
+    "water_bottle",
+    2,
+    1
+   ],
+   [
+    "flashlight",
+    1,
+    1
+   ],
+   [
+    "batteries",
+    2,
+    null
+   ]
+  ],
+  "glovebox": [
+   [
+    "batteries",
+    1,
+    null
+   ]
+  ],
+  "passenger": [
+   [
+    "road_atlas",
+    1,
+    null
+   ]
+  ],
+  "bed": [
+   [
+    "toolkit",
+    1,
+    null
+   ],
+   [
+    "scrap_metal",
+    2,
+    null
+   ],
+   [
+    "duct_tape",
+    1,
+    null
+   ]
+  ],
+  "side_left": [
+   [
+    "jerry_can",
+    1,
+    1
+   ]
+  ],
+  "side_right": [
+   [
+    "water_jug",
+    1,
+    1
+   ]
+  ]
+ }
+}

@@ -1,0 +1,1207 @@
+{
+ "_about": "Dustline v1 item catalog (docs/INVENTORY.md section 7). Grid sizes are gridW x gridH cells. size: real size in metres [x, y, z] (models: Y up, origin bottom centre). model: path of the .glb once it exists (null: purple-black checker cube). use.action: what Use does in the game today; needs: the game system an item waits for (shown in the context menu).",
+ "version": 1,
+ "items": [
+  {
+   "id": "bolt_rifle",
+   "name": "Bolt-action rifle",
+   "category": "weapon",
+   "gridW": 1,
+   "gridH": 5,
+   "maxStack": 1,
+   "weightKg": 4.0,
+   "mountTags": [
+    "shoulder",
+    "gun_rack"
+   ],
+   "searchTimeSec": 1.2,
+   "size": [
+    0.07,
+    0.18,
+    1.1
+   ],
+   "model": null,
+   "needs": "weapons",
+   "ammo": "ammo_3006",
+   "magazine": 5,
+   "notes": ".30-06, 5-round mag, 70 body / headshot kill, 0.9 s cycle, 3 s reload, 60 m noise"
+  },
+  {
+   "id": "shotgun",
+   "name": "Double-barrel shotgun",
+   "category": "weapon",
+   "gridW": 1,
+   "gridH": 4,
+   "maxStack": 1,
+   "weightKg": 3.2,
+   "mountTags": [
+    "shoulder",
+    "gun_rack"
+   ],
+   "searchTimeSec": 1.1,
+   "size": [
+    0.07,
+    0.16,
+    1.0
+   ],
+   "model": null,
+   "needs": "weapons",
+   "ammo": "shells_12g",
+   "magazine": 2,
+   "notes": "12-gauge, 2 shells, 9x12 pellets, 2.5 s reload, usable one-handed from the cab window"
+  },
+  {
+   "id": "ammo_3006",
+   "name": ".30-06 rounds",
+   "category": "ammo",
+   "gridW": 1,
+   "gridH": 1,
+   "maxStack": 20,
+   "weightKg": 0.03,
+   "mountTags": [],
+   "searchTimeSec": 0.8,
+   "size": [
+    0.05,
+    0.03,
+    0.05
+   ],
+   "model": null,
+   "notes": "Rifle ammunition"
+  },
+  {
+   "id": "shells_12g",
+   "name": "12-gauge shells",
+   "category": "ammo",
+   "gridW": 1,
+   "gridH": 1,
+   "maxStack": 20,
+   "weightKg": 0.05,
+   "mountTags": [],
+   "searchTimeSec": 0.8,
+   "size": [
+    0.06,
+    0.04,
+    0.06
+   ],
+   "model": null,
+   "notes": "Shotgun ammunition"
+  },
+  {
+   "id": "ammo_box_3006",
+   "name": "Ammo box (.30-06)",
+   "category": "ammo",
+   "gridW": 1,
+   "gridH": 2,
+   "maxStack": 1,
+   "weightKg": 1.2,
+   "mountTags": [],
+   "searchTimeSec": 0.9,
+   "size": [
+    0.1,
+    0.08,
+    0.18
+   ],
+   "model": null,
+   "use": {
+    "action": "unpack",
+    "yields": {
+     "id": "ammo_3006",
+     "n": 40
+    }
+   },
+   "notes": "Sealed loot box; Unpack yields 40 loose .30-06 rounds"
+  },
+  {
+   "id": "ammo_box_12g",
+   "name": "Ammo box (12-gauge)",
+   "category": "ammo",
+   "gridW": 1,
+   "gridH": 2,
+   "maxStack": 1,
+   "weightKg": 1.6,
+   "mountTags": [],
+   "searchTimeSec": 0.9,
+   "size": [
+    0.12,
+    0.08,
+    0.2
+   ],
+   "model": null,
+   "use": {
+    "action": "unpack",
+    "yields": {
+     "id": "shells_12g",
+     "n": 30
+    }
+   },
+   "notes": "Sealed loot box; Unpack yields 30 loose 12-gauge shells"
+  },
+  {
+   "id": "rifle_scope",
+   "name": "Rifle scope",
+   "category": "weapon",
+   "gridW": 1,
+   "gridH": 2,
+   "maxStack": 1,
+   "weightKg": 0.5,
+   "mountTags": [],
+   "searchTimeSec": 0.9,
+   "size": [
+    0.05,
+    0.06,
+    0.3
+   ],
+   "model": null,
+   "needs": "weapons",
+   "rare": true,
+   "notes": "Optics upgrade for the bolt-action rifle"
+  },
+  {
+   "id": "toolkit",
+   "name": "Toolkit",
+   "category": "truck",
+   "gridW": 2,
+   "gridH": 2,
+   "maxStack": 1,
+   "weightKg": 4.5,
+   "mountTags": [
+    "roof_rack"
+   ],
+   "searchTimeSec": 1.1,
+   "size": [
+    0.45,
+    0.2,
+    0.22
+   ],
+   "model": null,
+   "use": {
+    "action": "repair"
+   },
+   "notes": "Needed (in reach) to repair the truck with scrap; not used up"
+  },
+  {
+   "id": "scrap_metal",
+   "name": "Scrap metal",
+   "category": "truck",
+   "gridW": 2,
+   "gridH": 1,
+   "maxStack": 3,
+   "weightKg": 2.0,
+   "mountTags": [],
+   "searchTimeSec": 0.9,
+   "size": [
+    0.4,
+    0.05,
+    0.25
+   ],
+   "model": null,
+   "use": {
+    "action": "repair"
+   },
+   "repair": 20,
+   "notes": "Used up in a repair: +20 Structure per piece (needs a toolkit)"
+  },
+  {
+   "id": "jerry_can",
+   "name": "Jerry can (20 L)",
+   "category": "truck",
+   "gridW": 2,
+   "gridH": 3,
+   "maxStack": 1,
+   "weightKg": 2.5,
+   "mountTags": [
+    "side_rack"
+   ],
+   "searchTimeSec": 1.3,
+   "size": [
+    0.35,
+    0.47,
+    0.17
+   ],
+   "model": null,
+   "resource": {
+    "type": "fuel",
+    "max": 20,
+    "weightPerUnitKg": 0.775,
+    "start": 1.0
+   },
+   "use": {
+    "action": "pour"
+   },
+   "heavyInHand": true,
+   "notes": "Refuels the truck; refills at pumps; siphons fuel from wrecks (in hand)"
+  },
+  {
+   "id": "wire_brush",
+   "name": "Wire brush",
+   "category": "truck",
+   "gridW": 1,
+   "gridH": 2,
+   "maxStack": 1,
+   "weightKg": 0.4,
+   "mountTags": [
+    "tool_mount"
+   ],
+   "searchTimeSec": 0.9,
+   "size": [
+    0.06,
+    0.04,
+    0.25
+   ],
+   "model": null,
+   "needs": "truck paint",
+   "notes": "Removes rust from panels; strips paint to bare metal"
+  },
+  {
+   "id": "sponge",
+   "name": "Sponge",
+   "category": "truck",
+   "gridW": 1,
+   "gridH": 1,
+   "maxStack": 1,
+   "weightKg": 0.1,
+   "mountTags": [],
+   "searchTimeSec": 0.8,
+   "size": [
+    0.12,
+    0.05,
+    0.08
+   ],
+   "model": null,
+   "needs": "truck grime",
+   "notes": "Removes grime from panels, windshield and headlights"
+  },
+  {
+   "id": "spray_red",
+   "name": "Spray paint (Red)",
+   "category": "truck",
+   "gridW": 1,
+   "gridH": 2,
+   "maxStack": 1,
+   "weightKg": 0.5,
+   "mountTags": [],
+   "searchTimeSec": 0.9,
+   "size": [
+    0.066,
+    0.2,
+    0.066
+   ],
+   "model": null,
+   "resource": {
+    "type": "paint",
+    "max": 2,
+    "weightPerUnitKg": 0.1,
+    "start": 1.0
+   },
+   "needs": "truck paint",
+   "paintColor": "#b0221b",
+   "notes": "Covers 1-2 panels; future livery ingredient"
+  },
+  {
+   "id": "spray_white",
+   "name": "Spray paint (White)",
+   "category": "truck",
+   "gridW": 1,
+   "gridH": 2,
+   "maxStack": 1,
+   "weightKg": 0.5,
+   "mountTags": [],
+   "searchTimeSec": 0.9,
+   "size": [
+    0.066,
+    0.2,
+    0.066
+   ],
+   "model": null,
+   "resource": {
+    "type": "paint",
+    "max": 2,
+    "weightPerUnitKg": 0.1,
+    "start": 1.0
+   },
+   "needs": "truck paint",
+   "paintColor": "#e8e6e0",
+   "notes": "Covers 1-2 panels; future livery ingredient"
+  },
+  {
+   "id": "spray_black",
+   "name": "Spray paint (Black)",
+   "category": "truck",
+   "gridW": 1,
+   "gridH": 2,
+   "maxStack": 1,
+   "weightKg": 0.5,
+   "mountTags": [],
+   "searchTimeSec": 0.9,
+   "size": [
+    0.066,
+    0.2,
+    0.066
+   ],
+   "model": null,
+   "resource": {
+    "type": "paint",
+    "max": 2,
+    "weightPerUnitKg": 0.1,
+    "start": 1.0
+   },
+   "needs": "truck paint",
+   "paintColor": "#141414",
+   "notes": "Covers 1-2 panels; future livery ingredient"
+  },
+  {
+   "id": "spray_blue",
+   "name": "Spray paint (Blue)",
+   "category": "truck",
+   "gridW": 1,
+   "gridH": 2,
+   "maxStack": 1,
+   "weightKg": 0.5,
+   "mountTags": [],
+   "searchTimeSec": 0.9,
+   "size": [
+    0.066,
+    0.2,
+    0.066
+   ],
+   "model": null,
+   "resource": {
+    "type": "paint",
+    "max": 2,
+    "weightPerUnitKg": 0.1,
+    "start": 1.0
+   },
+   "needs": "truck paint",
+   "paintColor": "#1f4fa8",
+   "notes": "Covers 1-2 panels; future livery ingredient"
+  },
+  {
+   "id": "spray_yellow",
+   "name": "Spray paint (Yellow)",
+   "category": "truck",
+   "gridW": 1,
+   "gridH": 2,
+   "maxStack": 1,
+   "weightKg": 0.5,
+   "mountTags": [],
+   "searchTimeSec": 0.9,
+   "size": [
+    0.066,
+    0.2,
+    0.066
+   ],
+   "model": null,
+   "resource": {
+    "type": "paint",
+    "max": 2,
+    "weightPerUnitKg": 0.1,
+    "start": 1.0
+   },
+   "needs": "truck paint",
+   "paintColor": "#e3b512",
+   "notes": "Covers 1-2 panels; future livery ingredient"
+  },
+  {
+   "id": "spray_olive",
+   "name": "Spray paint (Olive Green)",
+   "category": "truck",
+   "gridW": 1,
+   "gridH": 2,
+   "maxStack": 1,
+   "weightKg": 0.5,
+   "mountTags": [],
+   "searchTimeSec": 0.9,
+   "size": [
+    0.066,
+    0.2,
+    0.066
+   ],
+   "model": null,
+   "resource": {
+    "type": "paint",
+    "max": 2,
+    "weightPerUnitKg": 0.1,
+    "start": 1.0
+   },
+   "needs": "truck paint",
+   "paintColor": "#5b6431",
+   "notes": "Covers 1-2 panels; future livery ingredient"
+  },
+  {
+   "id": "duct_tape",
+   "name": "Duct tape",
+   "category": "truck",
+   "gridW": 1,
+   "gridH": 1,
+   "maxStack": 2,
+   "weightKg": 0.3,
+   "mountTags": [],
+   "searchTimeSec": 0.8,
+   "size": [
+    0.11,
+    0.05,
+    0.11
+   ],
+   "model": null,
+   "use": {
+    "action": "patch"
+   },
+   "repair": 10,
+   "notes": "Emergency patch: +10 Structure without a toolkit; single use"
+  },
+  {
+   "id": "spare_tyre",
+   "name": "Spare tyre",
+   "category": "truck",
+   "gridW": 3,
+   "gridH": 3,
+   "maxStack": 1,
+   "weightKg": 16.0,
+   "mountTags": [
+    "roof_rack"
+   ],
+   "searchTimeSec": 1.5,
+   "size": [
+    0.75,
+    0.24,
+    0.75
+   ],
+   "model": null,
+   "needs": "tyre punctures",
+   "notes": "Shows on the roof rack; reserved for a future puncture mechanic"
+  },
+  {
+   "id": "hatchet",
+   "name": "Hatchet",
+   "category": "tool",
+   "gridW": 1,
+   "gridH": 3,
+   "maxStack": 1,
+   "weightKg": 1.4,
+   "mountTags": [
+    "tool_mount"
+   ],
+   "searchTimeSec": 1.0,
+   "size": [
+    0.15,
+    0.04,
+    0.4
+   ],
+   "model": null,
+   "needs": "tree chopping",
+   "notes": "Chops trees into firewood (2-8 hits); weak melee weapon"
+  },
+  {
+   "id": "crowbar",
+   "name": "Crowbar",
+   "category": "tool",
+   "gridW": 1,
+   "gridH": 3,
+   "maxStack": 1,
+   "weightKg": 2.0,
+   "mountTags": [
+    "tool_mount"
+   ],
+   "searchTimeSec": 1.0,
+   "size": [
+    0.08,
+    0.03,
+    0.6
+   ],
+   "model": null,
+   "needs": "melee",
+   "notes": "Sturdy melee weapon (no locked crates in v1)"
+  },
+  {
+   "id": "flashlight",
+   "name": "Flashlight",
+   "category": "tool",
+   "gridW": 1,
+   "gridH": 2,
+   "maxStack": 1,
+   "weightKg": 0.4,
+   "mountTags": [],
+   "searchTimeSec": 0.9,
+   "size": [
+    0.05,
+    0.05,
+    0.22
+   ],
+   "model": null,
+   "resource": {
+    "type": "charge",
+    "max": 2,
+    "weightPerUnitKg": 0,
+    "start": 1.0
+   },
+   "use": {
+    "action": "flashlight"
+   },
+   "notes": "Lights dark interiors (~2 game h per battery); L toggles it on foot"
+  },
+  {
+   "id": "batteries",
+   "name": "Batteries",
+   "category": "tool",
+   "gridW": 1,
+   "gridH": 1,
+   "maxStack": 4,
+   "weightKg": 0.1,
+   "mountTags": [],
+   "searchTimeSec": 0.8,
+   "size": [
+    0.03,
+    0.05,
+    0.015
+   ],
+   "model": null,
+   "use": {
+    "action": "battery"
+   },
+   "notes": "Recharge the flashlight (and later the camera)"
+  },
+  {
+   "id": "lighter",
+   "name": "Lighter",
+   "category": "tool",
+   "gridW": 1,
+   "gridH": 1,
+   "maxStack": 1,
+   "weightKg": 0.05,
+   "mountTags": [],
+   "searchTimeSec": 0.8,
+   "size": [
+    0.025,
+    0.075,
+    0.012
+   ],
+   "model": null,
+   "resource": {
+    "type": "fuel",
+    "max": 50,
+    "weightPerUnitKg": 0,
+    "start": 1.0
+   },
+   "needs": "campfires",
+   "notes": "Lights campfires; internal fuel"
+  },
+  {
+   "id": "lighter_fluid",
+   "name": "Lighter fluid",
+   "category": "tool",
+   "gridW": 1,
+   "gridH": 1,
+   "maxStack": 2,
+   "weightKg": 0.2,
+   "mountTags": [],
+   "searchTimeSec": 0.8,
+   "size": [
+    0.05,
+    0.13,
+    0.03
+   ],
+   "model": null,
+   "needs": "campfires",
+   "notes": "Refills the lighter"
+  },
+  {
+   "id": "binoculars",
+   "name": "Binoculars",
+   "category": "tool",
+   "gridW": 1,
+   "gridH": 2,
+   "maxStack": 1,
+   "weightKg": 0.8,
+   "mountTags": [],
+   "searchTimeSec": 0.9,
+   "size": [
+    0.16,
+    0.06,
+    0.12
+   ],
+   "model": null,
+   "needs": "binoculars",
+   "notes": "Long-range scouting zoom (hold right-click)"
+  },
+  {
+   "id": "camera",
+   "name": "Camera",
+   "category": "tool",
+   "gridW": 1,
+   "gridH": 2,
+   "maxStack": 1,
+   "weightKg": 0.6,
+   "mountTags": [],
+   "searchTimeSec": 0.9,
+   "size": [
+    0.13,
+    0.09,
+    0.07
+   ],
+   "model": null,
+   "resource": {
+    "type": "charge",
+    "max": 2,
+    "weightPerUnitKg": 0,
+    "start": 1.0
+   },
+   "needs": "photo mode",
+   "notes": "Battery powered; photos are saved as clean screenshots"
+  },
+  {
+   "id": "road_flare",
+   "name": "Road flare",
+   "category": "tool",
+   "gridW": 1,
+   "gridH": 1,
+   "maxStack": 3,
+   "weightKg": 0.2,
+   "mountTags": [],
+   "searchTimeSec": 0.8,
+   "size": [
+    0.03,
+    0.03,
+    0.3
+   ],
+   "model": null,
+   "needs": "mutants",
+   "notes": "Lures night mutants away or lights a dark room"
+  },
+  {
+   "id": "road_atlas",
+   "name": "Road atlas",
+   "category": "tool",
+   "gridW": 2,
+   "gridH": 2,
+   "maxStack": 1,
+   "weightKg": 0.5,
+   "mountTags": [],
+   "searchTimeSec": 1.1,
+   "size": [
+    0.28,
+    0.02,
+    0.36
+   ],
+   "model": null,
+   "use": {
+    "action": "atlas"
+   },
+   "notes": "Physical highway map of the 1:1 US (opens the atlas)"
+  },
+  {
+   "id": "cassette_tape",
+   "name": "Cassette tape",
+   "category": "tool",
+   "gridW": 1,
+   "gridH": 1,
+   "maxStack": 1,
+   "weightKg": 0.1,
+   "mountTags": [],
+   "searchTimeSec": 0.8,
+   "size": [
+    0.1,
+    0.016,
+    0.064
+   ],
+   "model": null,
+   "use": {
+    "action": "cassette"
+   },
+   "notes": "Collectible music; each new tape adds a radio station"
+  },
+  {
+   "id": "bedroll",
+   "name": "Bedroll",
+   "category": "camp",
+   "gridW": 2,
+   "gridH": 2,
+   "maxStack": 1,
+   "weightKg": 2.0,
+   "mountTags": [
+    "roof_rack"
+   ],
+   "searchTimeSec": 1.1,
+   "size": [
+    0.2,
+    0.2,
+    0.6
+   ],
+   "model": null,
+   "needs": "campfires",
+   "notes": "Sleep beside a lit campfire for full Rest"
+  },
+  {
+   "id": "firewood",
+   "name": "Firewood bundle",
+   "category": "camp",
+   "gridW": 2,
+   "gridH": 2,
+   "maxStack": 2,
+   "weightKg": 3.0,
+   "mountTags": [
+    "roof_rack"
+   ],
+   "searchTimeSec": 1.1,
+   "size": [
+    0.45,
+    0.25,
+    0.3
+   ],
+   "model": null,
+   "resource": {
+    "type": "logs",
+    "max": 4,
+    "weightPerUnitKg": 0,
+    "start": 1.0
+   },
+   "needs": "campfires",
+   "notes": "4 logs; 1 game hour of fire per log"
+  },
+  {
+   "id": "water_jug",
+   "name": "Water jug (10 L)",
+   "category": "camp",
+   "gridW": 2,
+   "gridH": 3,
+   "maxStack": 1,
+   "weightKg": 1.0,
+   "mountTags": [
+    "side_rack"
+   ],
+   "searchTimeSec": 1.3,
+   "size": [
+    0.3,
+    0.4,
+    0.2
+   ],
+   "model": null,
+   "resource": {
+    "type": "water",
+    "max": 10,
+    "weightPerUnitKg": 1.0,
+    "start": 1.0
+   },
+   "use": {
+    "action": "refill"
+   },
+   "heavyInHand": true,
+   "notes": "Bulk water; refills bottles; fills at lakes and rivers"
+  },
+  {
+   "id": "water_bottle",
+   "name": "Water bottle",
+   "category": "camp",
+   "gridW": 1,
+   "gridH": 2,
+   "maxStack": 2,
+   "weightKg": 0.05,
+   "mountTags": [],
+   "searchTimeSec": 0.9,
+   "size": [
+    0.07,
+    0.25,
+    0.07
+   ],
+   "model": null,
+   "resource": {
+    "type": "water",
+    "max": 1,
+    "weightPerUnitKg": 0.75,
+    "start": 1.0
+   },
+   "consumables": {
+    "thirst": 30
+   },
+   "use": {
+    "action": "drink"
+   },
+   "notes": "+30 Thirst; refill from a jug or at lakes and rivers"
+  },
+  {
+   "id": "camp_thermos",
+   "name": "Camp thermos",
+   "category": "camp",
+   "gridW": 1,
+   "gridH": 2,
+   "maxStack": 1,
+   "weightKg": 0.6,
+   "mountTags": [],
+   "searchTimeSec": 0.9,
+   "size": [
+    0.08,
+    0.3,
+    0.08
+   ],
+   "model": null,
+   "resource": {
+    "type": "coffee",
+    "max": 1,
+    "weightPerUnitKg": 0,
+    "start": 0.0
+   },
+   "needs": "fatigue",
+   "notes": "Holds camp coffee to delay fatigue once a day"
+  },
+  {
+   "id": "granola_bar",
+   "name": "Granola bar",
+   "category": "food",
+   "gridW": 1,
+   "gridH": 1,
+   "maxStack": 4,
+   "weightKg": 0.1,
+   "mountTags": [],
+   "searchTimeSec": 0.8,
+   "size": [
+    0.035,
+    0.015,
+    0.12
+   ],
+   "model": null,
+   "consumables": {
+    "cold": {
+     "hunger": 8
+    },
+    "cooked": null,
+    "cookable": false
+   },
+   "needs": "hunger",
+   "notes": "Fast road snack"
+  },
+  {
+   "id": "crackers",
+   "name": "Crackers",
+   "category": "food",
+   "gridW": 1,
+   "gridH": 1,
+   "maxStack": 3,
+   "weightKg": 0.2,
+   "mountTags": [],
+   "searchTimeSec": 0.8,
+   "size": [
+    0.1,
+    0.04,
+    0.14
+   ],
+   "model": null,
+   "consumables": {
+    "cold": {
+     "hunger": 8,
+     "thirst": -5
+    },
+    "cooked": null,
+    "cookable": false
+   },
+   "needs": "hunger",
+   "notes": ""
+  },
+  {
+   "id": "canned_tuna",
+   "name": "Canned tuna",
+   "category": "food",
+   "gridW": 1,
+   "gridH": 1,
+   "maxStack": 3,
+   "weightKg": 0.25,
+   "mountTags": [],
+   "searchTimeSec": 0.8,
+   "size": [
+    0.085,
+    0.04,
+    0.085
+   ],
+   "model": null,
+   "consumables": {
+    "cold": {
+     "hunger": 12,
+     "thirst": -2
+    },
+    "cooked": {
+     "hunger": 24,
+     "thirst": -2,
+     "health": 3
+    },
+    "cookable": true
+   },
+   "needs": "hunger",
+   "notes": "Compact space-saver"
+  },
+  {
+   "id": "canned_beans",
+   "name": "Canned beans",
+   "category": "food",
+   "gridW": 1,
+   "gridH": 2,
+   "maxStack": 2,
+   "weightKg": 0.45,
+   "mountTags": [],
+   "searchTimeSec": 0.9,
+   "size": [
+    0.075,
+    0.11,
+    0.075
+   ],
+   "model": null,
+   "consumables": {
+    "cold": {
+     "hunger": 15
+    },
+    "cooked": {
+     "hunger": 30,
+     "health": 3
+    },
+    "cookable": true
+   },
+   "needs": "hunger",
+   "notes": "Chili ingredient"
+  },
+  {
+   "id": "canned_vegetables",
+   "name": "Canned vegetables",
+   "category": "food",
+   "gridW": 1,
+   "gridH": 2,
+   "maxStack": 2,
+   "weightKg": 0.4,
+   "mountTags": [],
+   "searchTimeSec": 0.9,
+   "size": [
+    0.075,
+    0.11,
+    0.075
+   ],
+   "model": null,
+   "consumables": {
+    "cold": {
+     "hunger": 10,
+     "thirst": 5
+    },
+    "cooked": {
+     "hunger": 20,
+     "thirst": 10,
+     "health": 3
+    },
+    "cookable": true
+   },
+   "needs": "hunger",
+   "notes": "Stew / Hobo soup ingredient"
+  },
+  {
+   "id": "canned_meat",
+   "name": "Canned lunch meat",
+   "category": "food",
+   "gridW": 1,
+   "gridH": 2,
+   "maxStack": 2,
+   "weightKg": 0.4,
+   "mountTags": [],
+   "searchTimeSec": 0.9,
+   "size": [
+    0.1,
+    0.08,
+    0.06
+   ],
+   "model": null,
+   "consumables": {
+    "cold": {
+     "hunger": 15,
+     "thirst": -5
+    },
+    "cooked": {
+     "hunger": 30,
+     "thirst": -5,
+     "health": 5
+    },
+    "cookable": true
+   },
+   "needs": "hunger",
+   "notes": "Chili / Stew ingredient"
+  },
+  {
+   "id": "canned_soup",
+   "name": "Canned soup",
+   "category": "food",
+   "gridW": 1,
+   "gridH": 2,
+   "maxStack": 2,
+   "weightKg": 0.45,
+   "mountTags": [],
+   "searchTimeSec": 0.9,
+   "size": [
+    0.075,
+    0.11,
+    0.075
+   ],
+   "model": null,
+   "consumables": {
+    "cold": {
+     "hunger": 10,
+     "thirst": 10
+    },
+    "cooked": {
+     "hunger": 20,
+     "thirst": 20,
+     "health": 5
+    },
+    "cookable": true
+   },
+   "needs": "hunger",
+   "notes": "Hobo soup ingredient"
+  },
+  {
+   "id": "canned_peaches",
+   "name": "Canned peaches",
+   "category": "food",
+   "gridW": 1,
+   "gridH": 2,
+   "maxStack": 2,
+   "weightKg": 0.45,
+   "mountTags": [],
+   "searchTimeSec": 0.9,
+   "size": [
+    0.075,
+    0.11,
+    0.075
+   ],
+   "model": null,
+   "consumables": {
+    "cold": {
+     "hunger": 10,
+     "thirst": 10
+    },
+    "cooked": null,
+    "cookable": false
+   },
+   "needs": "hunger",
+   "notes": "Eat cold only"
+  },
+  {
+   "id": "coffee_tin",
+   "name": "Instant coffee tin",
+   "category": "food",
+   "gridW": 1,
+   "gridH": 1,
+   "maxStack": 1,
+   "weightKg": 0.25,
+   "mountTags": [],
+   "searchTimeSec": 0.8,
+   "size": [
+    0.08,
+    0.1,
+    0.08
+   ],
+   "model": null,
+   "resource": {
+    "type": "servings",
+    "max": 5,
+    "weightPerUnitKg": 0,
+    "start": 1.0
+   },
+   "needs": "campfires",
+   "notes": "5 servings; brew at a campfire into the thermos (pauses fatigue 2 game h)"
+  },
+  {
+   "id": "bandage",
+   "name": "Bandage",
+   "category": "medical",
+   "gridW": 1,
+   "gridH": 1,
+   "maxStack": 3,
+   "weightKg": 0.1,
+   "mountTags": [],
+   "searchTimeSec": 0.8,
+   "size": [
+    0.06,
+    0.04,
+    0.06
+   ],
+   "model": null,
+   "consumables": {
+    "health": 15,
+    "overSec": 5
+   },
+   "needs": "health",
+   "notes": "+15 Health over 5 s; stops bleeding"
+  },
+  {
+   "id": "painkillers",
+   "name": "Painkillers",
+   "category": "medical",
+   "gridW": 1,
+   "gridH": 1,
+   "maxStack": 2,
+   "weightKg": 0.1,
+   "mountTags": [],
+   "searchTimeSec": 0.8,
+   "size": [
+    0.04,
+    0.08,
+    0.04
+   ],
+   "model": null,
+   "consumables": {
+    "health": 10
+   },
+   "needs": "health",
+   "notes": "+10 Health; pauses fatigue effects for 1 game hour"
+  },
+  {
+   "id": "first_aid_kit",
+   "name": "First aid kit",
+   "category": "medical",
+   "gridW": 2,
+   "gridH": 2,
+   "maxStack": 1,
+   "weightKg": 1.0,
+   "mountTags": [],
+   "searchTimeSec": 1.1,
+   "size": [
+    0.25,
+    0.1,
+    0.18
+   ],
+   "model": null,
+   "consumables": {
+    "health": 50,
+    "overSec": 10
+   },
+   "needs": "health",
+   "notes": "+50 Health over 10 s"
+  }
+ ],
+ "recipes": [
+  {
+   "id": "chili",
+   "name": "Chili",
+   "with": [
+    "canned_beans",
+    "canned_meat"
+   ],
+   "hunger": 60,
+   "health": 10,
+   "warm": 0.1
+  },
+  {
+   "id": "stew",
+   "name": "Stew",
+   "with": [
+    "canned_vegetables",
+    "canned_meat"
+   ],
+   "hunger": 50,
+   "thirst": 15,
+   "health": 10
+  },
+  {
+   "id": "hobo_soup",
+   "name": "Hobo soup",
+   "with": [
+    "canned_soup",
+    "canned_vegetables"
+   ],
+   "hunger": 40,
+   "thirst": 35,
+   "health": 5
+  }
+ ]
+}

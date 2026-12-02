@@ -32,8 +32,9 @@ and walk into the empty towns.
   power mode, cab and hood cameras. In deep water it floats.
 - **Weather and light.** Volumetric clouds, golden hours, starry nights, rain in the Pacific Northwest, haze in
   the desert.
-- **Light survival.** Fuel, water and repairs. Search wrecks, crates and barrels; collect and boil water from
-  lakes and rivers. Never punishing.
+- **Light survival.** Fuel, water and repairs. A Resident Evil-style grid inventory: pack your backpack and the truck
+  bed, rack jerry cans on the side, search crates, barrels and wrecks item by item. Collect and boil water from lakes
+  and rivers. Never punishing.
 - **Explore on foot.** Walk into any building's ground floor with a flashlight. Fly (noclip) to look around.
 
 ## Gallery
@@ -70,6 +71,8 @@ and walk into the empty towns.
 | **Q** | Power mode for steep climbs |
 | **M** | Road atlas: click to set a waypoint, or drop the truck anywhere in the US |
 | **X** | Get out and walk (E searches, L flashlight) |
+| **Tab** | Inventory: backpack, hotbar; the cab or the truck bed and racks when you are at the truck |
+| **1 - 5** | Take a hotbar item in hand |
 | **Z** | Fly (noclip) |
 | **C** | Change camera |
 | **G** | Quick menu: time of day, weather, god mode |
@@ -152,6 +155,8 @@ js/worker.js     builds quadtree nodes off the main thread
 js/fetcher.js    live map data: downloads + caches tiles, decodes Terrarium PNGs and
                  Mapbox vector tiles into compact arrays for the cores; also renders the
                  zoomed-in road atlas tiles (hillshade + OSM water and roads)
+js/inventory.js  inventory logic: grids, mount slots, stacks, weights, loot rolls (no DOM)
+js/invui.js      the inventory screen (drag and drop, menus, search reveal)
 js/truck.js      the player's truck: procedural model (body, chassis, modules, cab interior),
                  paint presets, animated parts (gauges, steering wheel, wipers, radio display)
 js/main.js       renderer, atmosphere, LOD streaming, physics, survival, raiders,
@@ -182,8 +187,8 @@ level 0, `bldPlan()` / `bldEmit()` in `js/core.js`) it is a real building:
 - **Upper floors are solid.** The shader (`GL_BLD` in `js/main.js`) paints their windows on the same columns as
   the real holes below: blacked out, boarded, shuttered or shattered, picked per window.
 - **Roof:** gravel inside a small lip; sometimes broken AC units (some knocked over), vents, a roof-access hut.
-- **Contents:** 0..4 crates and barrels on the ground floor; hold E to open them (`LOOT_TABLES` in `js/main.js`).
-  They replace the old "search the husk".
+- **Contents:** 0..4 crates and barrels on the ground floor; E opens them and you search them item by item (loot
+  tables in `data/containers.json`). They replace the old "search the husk".
 - **Look:** procedural board-formed concrete (joints, tie holes, rain streaks, grime), gravel roofs, moss by
   climate (none in deserts, most in the Pacific Northwest), old paint on the inner walls.
 - **Physics:** the truck hits the whole box. On foot the ground floor has walls with door gaps, the floor slab and
@@ -191,8 +196,19 @@ level 0, `bldPlan()` / `bldEmit()` in `js/core.js`) it is a real building:
 
 Further away the same boxes are instanced with the same shader (no interiors, windows painted on every floor).
 
+## Inventory and items
+
+Specification: `docs/INVENTORY.md` (with an implementation status at the end). Catalog: `data/items.json` (48 items:
+grid size, stack, weight, mount tags, resources, food values, real size). Containers, loot tables and the start loadout:
+`data/containers.json`. Logic: `js/inventory.js` (no DOM; `node test_inventory.mjs`). Screen: `js/invui.js`. Game
+hooks (actions, looting, truck mounts, hotbar, saves): the INVENTORY AND ITEMS section of `js/main.js`.
+
+Items without a 3D model show as purple-black checker cubes at their real size (racked on the truck, dropped, in hand).
+Models go to `models/items/<id>.glb` (format and size rules: `docs/INVENTORY.md` section 9).
+
 ## Testing
 
+- `node test_inventory.mjs` – inventory logic: grid packing, rotation, stacks, mount slots, weights, loot rolls, save/load.
 - `node test_core.js` – builds nodes at known places and prints timings and counts, checks that the road surface under the wheels has no steps on grades, then runs offline checks of the live path with synthetic tiles (bridge across a tile cut, determinism, overpass physics, ground cover, water), and checks buildings (every room has a door that is a real gap, containers inside on the floor, triangle winding, determinism). Without Node, on macOS: `jsc test_core.js -- <dir with dem.bin layers.bin lines.bin>` (`jsc` lives in `/System/Library/Frameworks/JavaScriptCore.framework/Versions/Current/Helpers/`).
 - `python3 tools/handling.py [lon,lat] [tests]` – handling manoeuvres (spins, flips, handbrake, top speed, climbs). `python3 tools/ride.py "lon,lat;…"` – ride comfort on real roads.
 - `python3 tools/cdp.py look <lon,lat> <out.png> [--sim s] [--cam c] [--hour h] [--clear 1] [--live 0|1] [--exact 1] [--view h,yaw,pitch] [--js code]` – screenshot after a scripted drive. Python standard library only, drives Chrome over the DevTools protocol (no Node needed). `--exact 1` drops the truck off-road at the exact point, `--view` flies a free camera h m above it (yaw in degrees from east, counter-clockwise; pitch negative = down), `--js` runs code (`D = window.__dl`) before the shot and prints its result. `CHROME_ARGS` passes extra flags, e.g. a host-resolver rule to test offline fallback. In a cloud sandbox: `CHROME=/opt/pw-browsers/chromium CHROME_ARGS="--no-sandbox --use-gl=swiftshader --enable-unsafe-swiftshader"`.

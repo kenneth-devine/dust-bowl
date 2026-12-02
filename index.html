@@ -154,6 +154,62 @@ h1 small{display:block;font-size:15px;font-style:normal;font-weight:400;color:va
 .qsw small{display:block;color:var(--dim);font-size:12px}
 #qmInfo{font:12px/1.6 ui-monospace,Menlo,monospace;color:var(--dim);white-space:pre;overflow-x:auto}
 #god{position:absolute;top:72px;right:22px;font-size:11px;font-weight:800;letter-spacing:.12em;color:#1a1208;background:var(--amber);border-radius:3px;padding:1px 6px}
+
+/* inventory (js/invui.js) */
+#inv{position:fixed;inset:0;background:rgba(8,9,11,.84);z-index:30;display:flex;flex-direction:column;align-items:center;justify-content:center;color:var(--bone);user-select:none}
+#inv.hide{display:none}
+.ivp{display:flex;gap:28px;align-items:flex-start;max-height:84vh;max-width:96vw;overflow:auto;padding:4px}
+.ivcol{display:flex;flex-direction:column;gap:12px}
+.ivrow{display:flex;flex-wrap:wrap;gap:12px;max-width:470px}
+body.invopen #hud{visibility:hidden}
+.ivc{background:var(--panel);padding:10px;border-radius:6px}
+.ivh{display:flex;justify-content:space-between;gap:16px;margin-bottom:6px;font-weight:600;font-size:13px}
+.ivh small{color:var(--dim);font-weight:400}
+.ivt{font-size:17px;font-weight:600;letter-spacing:.02em}
+.ivsr{color:var(--dim);font-size:12px}
+.ivg{position:relative;background-color:#15171a;background-image:linear-gradient(#2a2d31 1px,transparent 1px),linear-gradient(90deg,#2a2d31 1px,transparent 1px);background-size:44px 44px;outline:1px solid #2a2d31}
+.it{position:absolute;border-radius:3px;overflow:hidden;cursor:grab;box-shadow:inset 0 0 0 1px rgba(255,255,255,.28);background:#3a3d42}
+.it.nomodel{background-color:#000;background-image:conic-gradient(#8a1cff 25%,#000 0 50%,#8a1cff 0 75%,#000 0);background-size:16px 16px}
+.it .nm{position:absolute;left:0;right:0;top:0;padding:2px 4px;font-size:10.5px;line-height:1.15;background:rgba(0,0,0,.74);color:#fff}
+.it .ct{position:absolute;right:3px;bottom:7px;font-size:11px;background:rgba(0,0,0,.78);padding:0 3px;border-radius:2px}
+.it .fb{position:absolute;left:3px;right:3px;bottom:2px;height:4px;background:rgba(0,0,0,.75);border-radius:2px;overflow:hidden}
+.it .fb i{display:block;height:100%;background:#e8a33a}
+.it .hk{position:absolute;left:3px;bottom:7px;font-size:10px;background:#e8a33a;color:#000;padding:0 4px;border-radius:2px;text-decoration:none;font-weight:700}
+.it.hid{background:#26282c;background-image:none;opacity:.7;cursor:default}
+.it .spin{position:absolute;left:50%;top:50%;width:16px;height:16px;margin:-10px;border:2px solid #fff3;border-top-color:#fff;border-radius:50%;animation:ivspin .8s linear infinite}
+@keyframes ivspin{to{transform:rotate(1turn)}}
+.ghost{position:fixed;pointer-events:none;z-index:40;opacity:.85}
+.ghost .it{position:static}
+.ivhl{position:fixed;pointer-events:none;z-index:39;border-radius:3px}
+.ivhl.ok{background:rgba(60,200,90,.32);outline:2px solid #4c4}
+.ivhl.no{background:rgba(220,50,40,.32);outline:2px solid #d44}
+.ivs{display:flex;gap:6px}
+.slot{position:relative;width:88px;height:88px;background:#15171a;border:1px dashed #3a3d42;border-radius:4px}
+.slot .sl{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;color:var(--dim);font-size:11px;text-transform:capitalize}
+.ivhot{display:flex;gap:6px}
+.hs{width:78px;height:40px;background:#15171a;border:1px solid #3a3d42;border-radius:4px;padding:3px 6px;font-size:11px;overflow:hidden;line-height:1.25}
+.hs u{text-decoration:none;color:#e8a33a;font-weight:700;margin-right:4px}
+.hs.on{border-color:#e8a33a}
+.ivm{position:fixed;z-index:45;background:#1d2024;border:1px solid #3a3d42;border-radius:5px;display:flex;flex-direction:column;min-width:190px;padding:4px;box-shadow:0 6px 20px #0008}
+.ivm button{background:none;border:0;color:var(--bone);text-align:left;padding:6px 8px;font:inherit;font-size:13px;cursor:pointer;border-radius:3px}
+.ivm button:hover{background:#2c3036}
+.ivm button.off{color:#777;cursor:default}
+.ivm button.off:hover{background:none}
+.ivm small{display:block;font-size:10.5px;color:#8a8a8a}
+.ivtip{position:fixed;z-index:44;background:#1d2024f0;border:1px solid #3a3d42;padding:8px 10px;border-radius:5px;max-width:270px;pointer-events:none;font-size:12px;line-height:1.4}
+.ivtip span{color:var(--dim)}
+.ivtip em{color:#e8a33a;font-style:normal}
+.ivfoot{margin-top:10px;color:var(--dim);font-size:12px;text-align:center}
+/* HUD hotbar */
+#hot{position:absolute;left:50%;bottom:18px;transform:translateX(-50%);display:flex;gap:5px}
+#hot .hb{width:86px;height:42px;background:var(--panel);border:1px solid #ffffff1a;border-radius:5px;padding:3px 6px;font-size:11px;line-height:1.25;position:relative;overflow:hidden;color:var(--bone)}
+#hot .hb u{text-decoration:none;color:#e8a33a;font-weight:700;margin-right:4px}
+#hot .hb.on{border-color:#e8a33a;box-shadow:0 0 0 1px #e8a33a}
+#hot .hb.empty{opacity:.45}
+#hot .hb i{position:absolute;left:4px;right:4px;bottom:3px;height:3px;background:#0008;border-radius:2px;overflow:hidden}
+#hot .hb i b{display:block;height:100%;background:#e8a33a}
+#hot .hb .t{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#hot .hb .n{position:absolute;right:5px;bottom:7px;color:var(--dim)}
 </style>
 </head>
 <body>
@@ -179,9 +235,11 @@ h1 small{display:block;font-size:15px;font-style:normal;font-weight:400;color:va
     <div class="meter" id="mfuel"><b>Fuel</b><div class="bar"><i></i></div><span></span></div>
     <div class="meter" id="mwater"><b>Water</b><div class="bar"><i></i></div><span></span></div>
     <div class="meter" id="mcond"><b>Truck</b><div class="bar"><i></i></div><span></span></div>
-    <div class="inv"><span>Cans <b id="icans">0</b></span><span>Bottles <b id="ibot">0</b></span><span>Scrap <b id="iscrap">0</b></span><span>Tapes <b id="itapes">0</b></span></div>
   </div>
+  <div id="hot"></div>
 </div>
+
+<div id="inv" class="hide"></div>
 
 <div id="title" class="screen">
   <div class="atlas" id="tatlas"></div>
@@ -261,10 +319,12 @@ h1 small{display:block;font-size:15px;font-style:normal;font-weight:400;color:va
         <kbd>Q</kbd><span>Power mode: much more torque, for straights and steep climbs</span>
         <kbd>X</kbd><span>Get out and explore on foot (Shift runs, Space jumps, E searches, L flashlight); walk into buildings through their doors; X again by the truck to get in</span>
         <kbd>Z</kbd><span>Fly (noclip): mouse wheel sets the speed, Space up, Ctrl down, Z again to land</span>
-        <kbd>E</kbd><span>Hold to search wrecks, crates and barrels in buildings, and pumps, or to collect water</span>
+        <kbd>E</kbd><span>Search crates, barrels, wrecks (items show up one by one), pick things up, work pumps, collect water; with a jerry can in hand: pour into the tank, siphon wrecks, fill at pumps</span>
+        <kbd>Tab</kbd><span>Inventory: backpack and hotbar; in the cab also the glovebox, passenger seat and gun rack; next to the truck the bed and racks</span>
+        <kbd>1-5</kbd><span>Hotbar: take that item in hand (again: put it away)</span>
         <kbd>F</kbd><span>Pour a jerry can into the tank</span>
         <kbd>B</kbd><span>Drink a bottle of water</span>
-        <kbd>V</kbd><span>Patch the truck with scrap</span>
+        <kbd>V</kbd><span>Repair the truck: scrap with a toolkit (+20), or duct tape (+10)</span>
         <kbd>R</kbd><span>Put the truck back on its wheels</span>
         <kbd>C</kbd><span>Camera: chase, far, cab, hood, roadside</span>
         <kbd>I</kbd><span>Washer and wipers (they run by themselves in rain)</span>

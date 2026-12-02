@@ -69,6 +69,18 @@ Keep these in mind (the code is laid out for them):
   from a baked list at real positions like `SALT_FLATS` (landmarks: Golden Gate wreck, arch husk, ...).
 - Keep it deterministic (seeds from positions, `mulberry`), node-local float32, and physics from the same plan.
 
+### 2c. Inventory and items (Dec 2026: first pass of docs/INVENTORY.md)
+
+Done: catalog (`data/items.json`), containers and loot (`data/containers.json`), grid inventory with hotbar, shoulder,
+truck cab / bed / racks, progressive container search, items wired to fuel, water, repair, flashlight, radio; checker
+cubes for items without models. What still waits (hunger/health, weapons, campfires, paint, camera, ...) is listed at
+the end of `docs/INVENTORY.md`.
+
+- **Next: models.** Add three.js GLTFLoader (r170, from the three.js repo `examples/jsm/loaders/GLTFLoader.js` and its
+  `BufferGeometryUtils` import) to `js/`, load `model` from items.json, use it for racked, dropped and held items, and
+  render grid icons from the models.
+- Keep item data in the JSON files; game code reads `use` / `needs`, never item ids for rules where a field would do.
+
 ### 3. World life (still empty, but alive)
 
 - Weather fronts that move across the map; rain, snow, lightning, tumbleweeds, dust devils.
