@@ -3,6 +3,7 @@
    survival, raiders, audio, HUD, atlas.
    ===================================================================== */
 import * as THREE from './three.module.js';
+import { buildTruck, PAINTS, L_TRUCK, L_MASK } from './truck.js';
 const C = window.WorldCore;
 const $ = (id) => document.getElementById(id);
 const clamp = (v, a, b) => v < a ? a : v > b ? b : v;
@@ -15,7 +16,7 @@ const store = {
   get(k, d) { try { const v = localStorage.getItem('dustline_' + k); return v == null ? d : JSON.parse(v); } catch (e) { return d; } },
   set(k, v) { try { localStorage.setItem('dustline_' + k, JSON.stringify(v)); } catch (e) { } }
 };
-const SET = Object.assign({ units: 'mph', qual: 1, time: 30, assist: 1, raid: 1, vol: 0.7, live: 1, dynres: 1, vegcol: 1 }, store.get('settings', {}));
+const SET = Object.assign({ units: 'mph', qual: 1, time: 30, assist: 1, raid: 1, vol: 0.7, live: 1, dynres: 1, vegcol: 1, paint: 0 }, store.get('settings', {}));
 // near: L0 vegetation within this distance (m) of the camera uses full-detail meshes and casts shadows,
 // the rest of L0 uses the mid meshes. thin: share of small vegetation (shrubs, rocks, dead trees) kept.
 // clouds: sky noise octaves. Index 3 (Very low) is listed first in the menu; indices stay stable for saves.
@@ -295,8 +296,8 @@ const postMat = new THREE.ShaderMaterial({
   float lum(vec3 c){ return dot(c, vec3(0.2126, 0.7152, 0.0722)); }
   void main(){
     vec2 uv = vUv;
-    vec3 c = texture2D(tColor, uv).rgb;
-    if (uSpeed > 0.002) {               // radial blur, strongest at the edges: rushing past
+    vec4 c0 = texture2D(tColor, uv); vec3 c = c0.rgb;
+    if (uSpeed > 0.002 && c0.a > 0.5) {               // radial blur, strongest at the edges: rushing past
       vec2 dir = uv - 0.5; float k = uSpeed * smoothstep(0.12, 0.75, length(dir * vec2(uRes.x / uRes.y, 1.0)));
       vec3 acc = c;
       for (int i = 1; i < 8; i++) acc += texture2D(tColor, uv - dir * k * 0.055 * float(i) / 7.0).rgb;
@@ -338,7 +339,11 @@ function postSetup() {
   POST.w = POST.h = 0;
 }
 function renderFrame() {
-  if (!POST.on) { renderer.render(scene, camera); return; }
+  const cab = cabView();
+  if (cab) camera.layers.disable(L_TRUCK); else camera.layers.enable(L_TRUCK);
+  cabSun.visible = cab;
+  renderer.info.reset();
+  if (!POST.on) { renderer.render(scene, camera); if (cab) renderCab(false); return; }
   renderer.getDrawingBufferSize(_dbs);
   if (!POST.rt || POST.w !== _dbs.x || POST.h !== _dbs.y) {
     if (POST.rt) POST.rt.dispose();
@@ -347,6 +352,7 @@ function renderFrame() {
   }
   renderer.setRenderTarget(POST.rt);
   renderer.render(scene, camera);
+  if (cab) renderCab(true);
   renderer.setRenderTarget(null);
   postMat.uniforms.tColor.value = POST.rt.texture;
   postMat.uniforms.uExposure.value = renderer.toneMappingExposure;
@@ -363,6 +369,47 @@ sun.shadow.bias = -0.0004; sun.shadow.normalBias = 0.6;
 scene.add(sun, sun.target);
 const hemi = new THREE.HemisphereLight(0x8899aa, 0x3a3226, 1.0);
 scene.add(hemi);
+/* The player's truck lives on layer L_TRUCK. Chase views draw it with the world. Cab and hood views
+   hide it from the world pass (it still casts world shadows) and draw it in a second pass on top
+   (renderCab): own camera with a 2 cm near plane, own small sun shadow (crisp pillar and roof shadows
+   across the dash), and a mask pass that zeroes alpha under opaque truck pixels so the post pass
+   keeps the cab out of the speed blur. */
+camera.layers.enable(L_TRUCK); sun.shadow.camera.layers.enable(L_TRUCK); hemi.layers.enable(L_TRUCK);
+renderer.info.autoReset = false;
+const cabSun = new THREE.DirectionalLight(0xffffff, 0);
+cabSun.layers.set(L_TRUCK); cabSun.visible = false; cabSun.castShadow = Q.shadow > 0;
+cabSun.shadow.mapSize.set(1024, 1024); cabSun.shadow.bias = -0.0004; cabSun.shadow.normalBias = 0.015;
+Object.assign(cabSun.shadow.camera, { left: -3.4, right: 3.4, top: 3.4, bottom: -3.4, near: 0.5, far: 24 });
+cabSun.shadow.camera.layers.set(L_TRUCK);
+scene.add(cabSun, cabSun.target);
+const cabCam = new THREE.PerspectiveCamera(66, 1, 0.02, 120);
+const maskMat = new THREE.MeshBasicMaterial({ color: 0, blending: THREE.CustomBlending, blendEquation: THREE.AddEquation, blendSrc: THREE.ZeroFactor, blendDst: THREE.OneFactor, blendSrcAlpha: THREE.ZeroFactor, blendDstAlpha: THREE.ZeroFactor, depthWrite: false });
+const CAB = { occ: 1, occT: 0, occTarget: 1 };
+const cabView = () => !FOOT.on && (camMode === 2 || camMode === 3) && (G.state === 'drive' || G.state === 'map');
+function renderCab(mask) {
+  cabCam.position.copy(camera.position); cabCam.quaternion.copy(camera.quaternion);
+  if (cabCam.fov !== camera.fov || cabCam.aspect !== camera.aspect) { cabCam.fov = camera.fov; cabCam.aspect = camera.aspect; cabCam.updateProjectionMatrix(); }
+  renderer.autoClear = false; renderer.clearDepth();
+  cabCam.layers.set(L_TRUCK); renderer.render(scene, cabCam);
+  if (mask) { scene.overrideMaterial = maskMat; cabCam.layers.set(L_MASK); renderer.render(scene, cabCam); scene.overrideMaterial = null; }
+  renderer.autoClear = true;
+}
+// cab light: the world sun (or moon) through the windows, dimmed while terrain hides it
+const _ld = new THREE.Vector3();
+function updateCabLight(dt) {
+  _ld.copy(sun.position).sub(sun.target.position).normalize();
+  if ((CAB.occT -= dt) <= 0) {
+    CAB.occT = 0.25; CAB.occTarget = 1;
+    if (_ld.y > 0) {
+      const wx = wxOf(truck.pos.x), wy = wyOf(truck.pos.z), y0 = truck.pos.y + 0.8;
+      for (let d = 6; d < 2500; d *= 1.45) if (terrainH(wx + _ld.x * d, wy - _ld.z * d) > y0 + _ld.y * d) { CAB.occTarget = 0; break; }
+    }
+  }
+  CAB.occ = damp(CAB.occ, CAB.occTarget, 3, dt);
+  cabSun.color.copy(sun.color); cabSun.intensity = sun.intensity * CAB.occ;
+  cabSun.target.position.copy(truck.pos); cabSun.position.copy(truck.pos).addScaledVector(_ld, 10);
+  cabSun.target.updateMatrixWorld();
+}
 
 /* ---------------- materials ---------------- */
 const terrainMat = patch(new THREE.MeshStandardMaterial({ roughness: 0.96, metalness: 0, envMapIntensity: 0.9 }), {
@@ -1390,41 +1437,6 @@ function collideCars(a, b) {
 
 /* ---------------- truck models ---------------- */
 function std(c, r, m, e) { const mt = new THREE.MeshStandardMaterial({ color: c, roughness: r, metalness: m || 0 }); if (e) { mt.emissive = new THREE.Color(e); mt.emissiveIntensity = 0; } return patch(mt, { key: 'car' }); }
-function buildTruck(paintHex) {
-  const g = new THREE.Group();
-  const paint = std(paintHex, 0.55, 0.35), dark = std(0x1b1b1b, 0.8), chrome = std(0xb8b8b8, 0.25, 0.9), glass = std(0x0e1418, 0.08, 0.6), rust = std(0x5a3424, 0.9, 0.1), tan = std(0x8d7b5e, 0.95);
-  const box = (w, h, d, x, y, z, m) => { const mm = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), m); mm.position.set(x, y, z); mm.castShadow = true; mm.receiveShadow = true; g.add(mm); return mm; };
-  box(5.0, 0.5, 1.92, 0, -0.05, 0, paint);           // body
-  box(1.75, 0.35, 1.9, 1.62, 0.37, 0, paint);        // hood
-  box(1.7, 0.78, 1.84, 0.1, 0.6, 0, paint);           // cab
-  box(1.3, 0.5, 1.86, 0.15, 0.68, 0, glass).scale.set(1.02, 1, 1.0);
-  box(0.06, 0.5, 1.6, 0.97, 0.66, 0, glass);          // windshield
-  box(1.72, 0.06, 1.86, 0.1, 1.0, 0, paint);          // roof
-  box(2.3, 0.55, 0.08, -1.55, 0.47, 0.92, paint); box(2.3, 0.55, 0.08, -1.55, 0.47, -0.92, paint); box(0.08, 0.55, 1.9, -2.66, 0.47, 0, paint);
-  box(2.3, 0.05, 1.8, -1.55, 0.22, 0, rust);
-  box(0.2, 0.22, 2.0, 2.56, -0.1, 0, chrome); box(0.2, 0.22, 2.0, -2.6, -0.1, 0, chrome);
-  box(0.05, 0.3, 1.2, 2.5, 0.2, 0, dark);             // grille
-  box(1.6, 0.08, 1.7, 0.1, 1.1, 0, dark);             // roof rack
-  for (const z of [-0.5, 0.5]) { box(0.5, 0.25, 0.3, -1.1, 0.4, z, std(0x4b5a2a, 0.7, 0.1)); }    // jerry cans
-  box(0.7, 0.7, 0.25, -2.0, 0.6, 0, dark).rotation.x = 0;  // spare
-  const hl = std(0xfff2d0, 0.3, 0, 0xfff2d0); box(0.06, 0.16, 0.3, 2.55, 0.25, 0.68, hl); box(0.06, 0.16, 0.3, 2.55, 0.25, -0.68, hl);
-  const tl = std(0x5a0a06, 0.4, 0, 0xff2010); box(0.06, 0.2, 0.18, -2.69, 0.42, 0.8, tl); box(0.06, 0.2, 0.18, -2.69, 0.42, -0.8, tl);
-  box(0.25, 0.12, 1.3, 0.6, 1.2, 0, std(0x222222, 0.6, 0.3, 0xfff6e0)).userData.bar = true;
-  // fenders
-  for (const [x, z] of [[1.55, 0.88], [1.55, -0.88], [-1.45, 0.88], [-1.45, -0.88]]) box(1.05, 0.12, 0.2, x, 0.28, z, dark);
-  const wheels = [];
-  const tire = new THREE.CylinderGeometry(0.39, 0.39, 0.32, 18).rotateX(Math.PI / 2);
-  const rim = new THREE.CylinderGeometry(0.22, 0.22, 0.34, 8).rotateX(Math.PI / 2);
-  for (let i = 0; i < 4; i++) {
-    const wg = new THREE.Group();
-    const t = new THREE.Mesh(tire, dark); t.castShadow = true; wg.add(t);
-    const r = new THREE.Mesh(rim, tan); wg.add(r);
-    const lug = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.36, 0.35), dark); wg.add(lug);
-    g.add(wg); wheels.push(wg);
-  }
-  g.userData = { hl, tl, paint };
-  return { group: g, wheels, hl, tl };
-}
 function buildBuggy() {
   const g = new THREE.Group();
   const frame = std(0x2a1a14, 0.6, 0.6), body = std(0x4a1d12, 0.7, 0.3), dark = std(0x111111, 0.8), spike = std(0x8a8a80, 0.35, 0.8);
@@ -1442,7 +1454,7 @@ function buildBuggy() {
 }
 
 const vehicles = [];
-const truckModel = buildTruck(0x2f5d62);
+const truckModel = buildTruck({ patch, paint: PAINTS[SET.paint] || PAINTS[0], units: SET.units });
 scene.add(truckModel.group);
 const truck = new Vehicle({ dim: [5.0, 1.6, 1.9], wheels: [[1.55, -0.1, 0.84], [1.55, -0.1, -0.84], [-1.45, -0.1, 0.84], [-1.45, -0.1, -0.84]], mesh: truckModel, mass: 1750 });
 truck.assist = !!SET.assist;
@@ -1451,10 +1463,10 @@ vehicles.push(truck);
 const headL = [];
 for (const z of [0.68, -0.68]) {
   const s = new THREE.SpotLight(0xfff0d8, 0, 160, 0.42, 0.55, 1.4);
-  s.position.set(2.6, 0.25, z); s.target.position.set(30, -1.6, z * 3);
+  s.position.set(2.52, 0.1, z); s.target.position.set(30, -1.6, z * 3);
   truckModel.group.add(s, s.target); headL.push(s);
 }
-const cabLight = new THREE.PointLight(0xffd6a0, 0, 8, 2); cabLight.position.set(0, 2.2, 0); truckModel.group.add(cabLight);
+const cabLight = new THREE.PointLight(0xffd6a0, 0, 3, 2); cabLight.position.set(-0.3, 0.93, 0); cabLight.layers.set(L_TRUCK); truckModel.group.add(cabLight);
 let lightsOn = false;
 
 /* ---------------- particles: dust, smoke, ambient motes ---------------- */
@@ -1502,6 +1514,7 @@ const particles = (() => {
 const camPos = new THREE.Vector3(), camLook = new THREE.Vector3();
 let camMode = 0, camYaw = 0, camPitch = 0, camDist = 7.5, lookIdle = 9, camInit = false;
 const cine = new THREE.Vector3(); let cineT = 0;
+const _eul = new THREE.Euler(), _q2 = new THREE.Quaternion();
 function updateCamera(dt, v) {
   v.axes();
   const speed = v.v.length();
@@ -1523,10 +1536,16 @@ function updateCamera(dt, v) {
     camPos.x = damp(camPos.x, target.x, stiff, dt); camPos.z = damp(camPos.z, target.z, stiff, dt); camPos.y = damp(camPos.y, target.y, 5, dt);
     const gh = ground(camPos.x, camPos.z).h + 0.9; if (camPos.y < gh) camPos.y = gh;
     camLook.lerp(look, 1 - Math.exp(-14 * dt));
-  } else if (camMode === 2) {
-    camPos.copy(_v5.set(0.35, 1.05, -0.38).applyQuaternion(v.q).add(v.pos));
-    look.copy(_v5.set(20, 0.2 + camPitch * 10, Math.sin(camYaw) * 20).applyQuaternion(v.q).add(v.pos));
-    camLook.copy(look);
+  } else if (camMode === 2 || camMode === 3) {
+    // cab: the driver's eye on a spring (truckModel.state.head); hood: rigid, low on the bonnet.
+    // Drag to look around (wide in the cab, a little on the hood); it eases back after a few seconds.
+    const cabM = camMode === 2, h = truckModel.state.head;
+    if (cabM) _v5.copy(truckModel.eye).add(h); else _v5.copy(truckModel.hoodEye);
+    camPos.copy(_v5.applyQuaternion(v.q).add(v.pos));
+    const yaw = clamp(-camYaw, cabM ? -2.3 : -0.6, cabM ? 2.3 : 0.6), pitch = clamp(-camPitch * 0.8, -0.85, 0.3) + (cabM ? -0.045 : -0.035);
+    _q2.setFromEuler(_eul.set(pitch, -Math.PI / 2 - yaw, cabM ? h.z * 0.6 : 0, 'YXZ'));
+    camera.position.copy(camPos); camera.quaternion.copy(v.q).multiply(_q2);
+    camLook.copy(camPos).add(_v4.set(0, 0, -10).applyQuaternion(camera.quaternion));
   } else {
     cineT -= dt;
     const dd = cine.distanceTo(v.pos);
@@ -1541,22 +1560,22 @@ function updateCamera(dt, v) {
     camPos.copy(cine);
     camLook.lerp(_v5.copy(v.pos).setY(v.pos.y + 0.8), 1 - Math.exp(-8 * dt));
   }
-  camera.position.copy(camPos);
-  camera.lookAt(camLook);
-  // speed shake: fine, fast, stronger off-road (incommensurate sines, so it never loops visibly)
-  if (camMode < 3) {
-    const off = v === truck && !GQ.road ? 2.2 : 1, t = U.uTime.value;
-    const a = Math.pow(clamp((speed - 16) / 45, 0, 1), 1.6) * 0.045 * off + Math.min(0.12, (v.impact || 0) * 0.01);
+  if (camMode !== 2 && camMode !== 3) { camera.position.copy(camPos); camera.lookAt(camLook); }
+  // speed shake: fine, fast, stronger off-road (incommensurate sines, so it never loops visibly).
+  // In the cab the head spring does most of this, so the shake is light there.
+  if (camMode < 4) {
+    const off = v === truck && !GQ.road ? 2.2 : 1, t = U.uTime.value, k = camMode === 2 ? 0.25 : camMode === 3 ? 0.6 : 1;
+    const a = (Math.pow(clamp((speed - 16) / 45, 0, 1), 1.6) * 0.045 * off + Math.min(0.12, (v.impact || 0) * 0.01)) * k;
     camera.translateX(a * (Math.sin(t * 31.7) * 0.6 + Math.sin(t * 17.3 + 1.7) * 0.4));
     camera.translateY(a * (Math.sin(t * 27.1 + 0.6) * 0.6 + Math.sin(t * 13.9 + 2.9) * 0.4));
     camera.rotateZ(a * 0.25 * Math.sin(t * 9.3));
   }
   // field of view widens with speed (and a little more in power mode on the throttle)
   const kick = v.boost && v.ctl && v.ctl.thr > 0.5 ? 4 * clamp(speed / 30, 0, 1) : 0;
-  const fov = camMode === 3 ? 38 : (camMode === 2 ? 66 : 60) + Math.pow(fast, 0.85) * 22 + kick;
+  const fov = camMode === 4 ? 38 : camMode === 2 ? 64 + Math.pow(fast, 0.85) * 8 : (camMode === 3 ? 68 : 60) + Math.pow(fast, 0.85) * 22 + kick;
   if (Math.abs(camera.fov - fov) > 0.05) { camera.fov = damp(camera.fov, fov, 2.5, dt); camera.updateProjectionMatrix(); }
-  postMat.uniforms.uSpeed.value = camMode === 3 ? 0 : clamp((speed - 24) / 40, 0, 1) * 0.9;
-  streaks.update(dt, v, camMode === 3 ? 0 : clamp((speed - 20) / 30, 0, 1));
+  postMat.uniforms.uSpeed.value = camMode === 4 ? 0 : clamp((speed - 24) / 40, 0, 1) * (camMode === 2 ? 0.5 : 0.9);
+  streaks.update(dt, v, camMode === 4 || camMode === 2 ? 0 : clamp((speed - 20) / 30, 0, 1));
 }
 
 /* ---------------- on foot and fly (noclip) ----------------
@@ -1798,20 +1817,21 @@ const audio = {
       this.ef = A.createBiquadFilter(); this.ef.type = 'lowpass'; this.ef.Q.value = 3;
       this.eg = A.createGain(); this.eg.gain.value = 0;
       const g3 = A.createGain(); g3.gain.value = 0.5;
-      this.e1.connect(this.ef); this.e2.connect(this.ef); this.e3.connect(g3); g3.connect(this.ef); this.ef.connect(this.eg); this.eg.connect(this.master);
+      this.cabLP = A.createBiquadFilter(); this.cabLP.type = 'lowpass'; this.cabLP.frequency.value = 20000; this.cabLP.Q.value = 0.5; this.cabLP.connect(this.master);
+      this.e1.connect(this.ef); this.e2.connect(this.ef); this.e3.connect(g3); g3.connect(this.ef); this.ef.connect(this.eg); this.eg.connect(this.cabLP);
       this.e1.start(); this.e2.start(); this.e3.start();
       // rumble
       this.rum = src(noiseBuf); this.rf = A.createBiquadFilter(); this.rf.type = 'lowpass'; this.rf.frequency.value = 180; this.rg = A.createGain(); this.rg.gain.value = 0;
-      this.rum.connect(this.rf); this.rf.connect(this.rg); this.rg.connect(this.master);
+      this.rum.connect(this.rf); this.rf.connect(this.rg); this.rg.connect(this.cabLP);
       // wind
       this.wn = src(noiseBuf); this.wf = A.createBiquadFilter(); this.wf.type = 'bandpass'; this.wf.frequency.value = 500; this.wf.Q.value = 0.6; this.wg = A.createGain(); this.wg.gain.value = 0;
-      this.wn.connect(this.wf); this.wf.connect(this.wg); this.wg.connect(this.master);
+      this.wn.connect(this.wf); this.wf.connect(this.wg); this.wg.connect(this.cabLP);
       // tyre squeal
       this.sq = src(white); this.sf = A.createBiquadFilter(); this.sf.type = 'bandpass'; this.sf.frequency.value = 1100; this.sf.Q.value = 9; this.sg = A.createGain(); this.sg.gain.value = 0;
-      this.sq.connect(this.sf); this.sf.connect(this.sg); this.sg.connect(this.master);
+      this.sq.connect(this.sf); this.sf.connect(this.sg); this.sg.connect(this.cabLP);
       // gravel
       this.gv = src(white); this.gf = A.createBiquadFilter(); this.gf.type = 'lowpass'; this.gf.frequency.value = 900; this.gg = A.createGain(); this.gg.gain.value = 0;
-      this.gv.connect(this.gf); this.gf.connect(this.gg); this.gg.connect(this.master);
+      this.gv.connect(this.gf); this.gf.connect(this.gg); this.gg.connect(this.cabLP);
       // reverb for radio
       const ir = A.createBuffer(2, A.sampleRate * 3.5, A.sampleRate);
       for (let c = 0; c < 2; c++) { const x = ir.getChannelData(c); for (let i = 0; i < x.length; i++) x[i] = (Math.random() * 2 - 1) * Math.pow(1 - i / x.length, 2.6); }
@@ -1835,6 +1855,10 @@ const audio = {
     let slip = 0; for (const w of v.wheels) if (w.contact && w.surf === 0) slip = Math.max(slip, w.slip);
     this.sg.gain.setTargetAtTime(clamp((slip - 2.5) * 0.03, 0, 0.12), t, 0.04);
     this.gg.gain.setTargetAtTime(offroad && v.grounded ? Math.min(0.12, sp * 0.006) : 0, t, 0.08);
+  },
+  cabFilter(inCab) {
+    if (inCab === this.inCab) return; this.inCab = inCab;
+    this.cabLP.frequency.setTargetAtTime(inCab ? 2400 : 20000, this.ctx.currentTime, 0.15);
   },
   thump(strength) {
     if (!this.on) return;
@@ -2308,8 +2332,14 @@ function updateHUD(dt) {
 const mapC = $('mapc'), mctx = mapC.getContext('2d');
 let atlasImg = null, mapView = { cx: 0.5, cy: 0.45, z: 1 }, mapDrag = null;
 const GRID = { lon0: -125, lon1: -66.5, lat0: 24, lat1: 50 };
-const llToN = (lon, lat) => [(lon - GRID.lon0) / (GRID.lon1 - GRID.lon0), (GRID.lat1 - lat) / (GRID.lat1 - GRID.lat0)];
-const nToLL = (u, v) => [GRID.lon0 + u * (GRID.lon1 - GRID.lon0), GRID.lat1 - v * (GRID.lat1 - GRID.lat0)];
+/* One map grid for everything drawn on the atlas: square pixels of ATLAS_D degrees,
+   ATLAS_W x ATLAS_H of them (data/atlas.json), edges at GRID.lon0 / GRID.lat1. The
+   fetcher's zoomed tiles use the same grid. Normalised map coords (u, v) are fractions
+   of ATLAS_W / ATLAS_H; v = 1 lies just past lat0 (1067 px x ATLAS_D = 26.008 deg). */
+const ATLAS_W = 2400, ATLAS_H = 1067;
+const ATLAS_D = (GRID.lon1 - GRID.lon0) / ATLAS_W;   // degrees per atlas pixel
+const llToN = (lon, lat) => [(lon - GRID.lon0) / (ATLAS_D * ATLAS_W), (GRID.lat1 - lat) / (ATLAS_D * ATLAS_H)];
+const nToLL = (u, v) => [GRID.lon0 + u * ATLAS_D * ATLAS_W, GRID.lat1 - v * ATLAS_D * ATLAS_H];
 const LLB = [0, 0, 0];
 function worldToN(wx, wy) { C.inv(wx, wy, LLB); return llToN(LLB[0], LLB[1]); }
 function mapXform() {
@@ -2320,7 +2350,6 @@ function mapXform() {
 /* Zoomed in, the atlas is drawn from 256 px tiles rendered by the fetcher (real
    relief, OSM water and roads). Level L has 2^L tile pixels per atlas pixel. */
 const MT = { tiles: new Map(), pend: new Set(), tint: false, raf: 0, LMAX: 8 };
-const ATLAS_D = (GRID.lon1 - GRID.lon0) / 2400;   // degrees per atlas pixel
 function mapTint() {   // climate colours without shading or roads, same palette as tools/bake.py
   const w = 1170, h = 520, d = (GRID.lon1 - GRID.lon0) / w, px = new Uint8ClampedArray(w * h * 4), o = [0, 0, 0];
   const pal = C.meta.climCodes.map((c) => c.startsWith('BW') ? [196, 160, 112] : c.startsWith('BS') ? [170, 150, 100] : c.startsWith('Cs') ? [140, 140, 90]
@@ -2388,7 +2417,11 @@ function drawMap() {
   const X = mapXform(), c = mctx;
   c.fillStyle = '#0d0f10'; c.fillRect(0, 0, mapC.width, mapC.height);
   c.imageSmoothingQuality = 'high';
-  c.drawImage(atlasImg, X.ox, X.oy, X.iw * X.s, X.ih * X.s);
+  // tools/bake.py samples atlas.jpg with pixel centres from edge to edge of GRID
+  // (lon0..lon1 over MW-1 steps, lat1..lat0 over MH-1), so in map pixels it is a
+  // touch larger than ATLAS_W x ATLAS_H and starts half a sample before the edge.
+  const ax = (GRID.lon1 - GRID.lon0) / (X.iw - 1) / ATLAS_D, ay = (GRID.lat1 - GRID.lat0) / (X.ih - 1) / ATLAS_D;
+  c.drawImage(atlasImg, X.ox - 0.5 * ax * X.s, X.oy - 0.5 * ay * X.s, X.iw * ax * X.s, X.ih * ay * X.s);
   if (LV.on && LV.f) drawMapTiles(X, c); else if (mapView.z > 2) drawBakedRoads(X, c, dpr);
   const P = (n) => [X.ox + n[0] * X.iw * X.s, X.oy + n[1] * X.ih * X.s];
   // trail
@@ -2596,7 +2629,7 @@ function setPause(p) {
   if (p) unlockPointer();
   if (p) {
     $('stats').innerHTML = `<b>${fmtDist(G.odo)}</b> driven over <b>${G.day}</b> ${G.day === 1 ? 'day' : 'days'}.<br>States crossed: <b>${[...G.states].join(', ') || 'none yet'}</b>.<br>Places searched: <b>${looted.size}</b>.`;
-    $('sUnits').value = SET.units; $('sQual').value = SET.qual; $('sTime').value = SET.time; $('sAssist').value = SET.assist; $('sRaid').value = SET.raid; $('sVol').value = SET.vol; $('sLive').value = SET.live; $('sRes').value = SET.dynres; $('sVegCol').value = SET.vegcol;
+    $('sUnits').value = SET.units; $('sQual').value = SET.qual; $('sTime').value = SET.time; $('sAssist').value = SET.assist; $('sRaid').value = SET.raid; $('sVol').value = SET.vol; $('sLive').value = SET.live; $('sRes').value = SET.dynres; $('sVegCol').value = SET.vegcol; $('sPaint').value = SET.paint;
   }
 }
 const applySettings = () => {
@@ -2612,11 +2645,14 @@ const applySettings = () => {
     if (aa) toast('Shadow filtering changes after a reload', '', 3500);
   }
   SET.dynres = +$('sRes').value; SET.vegcol = +$('sVegCol').value;
+  SET.paint = +$('sPaint').value; truckModel.setPaint(PAINTS[SET.paint] || PAINTS[0]); truckModel.setUnits(SET.units);
+  cabSun.castShadow = Q.shadow > 0;
   truck.assist = !!SET.assist; if (audio.master) audio.master.gain.value = SET.vol;
   if (+$('sLive').value !== SET.live) { SET.live = +$('sLive').value; toast('Map data changes after a reload', '', 3500); }
   store.set('settings', SET);
 };
-for (const id of ['sUnits', 'sQual', 'sTime', 'sAssist', 'sRaid', 'sVol', 'sLive', 'sRes', 'sVegCol']) $(id).addEventListener('input', applySettings);
+$('sPaint').innerHTML = PAINTS.map((p, i) => `<option value="${i}">${p.name}</option>`).join('');
+for (const id of ['sUnits', 'sQual', 'sTime', 'sAssist', 'sRaid', 'sVol', 'sLive', 'sRes', 'sVegCol', 'sPaint']) $(id).addEventListener('input', applySettings);
 $('resume').onclick = () => setPause(false);
 $('toTitle').onclick = () => { saveGame(); setPause(false); G.state = 'title'; $('hud').classList.add('off'); $('title').classList.remove('hide'); $('loading').classList.add('hide'); $('pin').classList.add('hide'); buildTitle(store.get('save', null)); };
 $('skip').onclick = () => { G.time = 6.6; G.day++; G.water = Math.max(0, G.water - 25); setPause(false); toast('You sleep in the cab. Dawn.', '', 3500); };
@@ -2668,7 +2704,8 @@ function frame(now) {
   if (frameN % 4 === 0) updateVegLod();
   const wx = wxOf(truck.pos.x), wy = wyOf(truck.pos.z);
   if (G.state === 'drive' && !G.paused) {
-    if (pressed.has('KeyC') && !FOOT.on) { camMode = (camMode + 1) % 4; cineT = 0; toast(['Chase camera', 'Far chase camera', 'Hood camera', 'Roadside camera'][camMode], '', 1200); }
+    if (pressed.has('KeyC') && !FOOT.on) { camMode = (camMode + 1) % 5; cineT = 0; toast(['Chase camera', 'Far chase camera', 'Cab camera', 'Hood camera', 'Roadside camera'][camMode], '', 1200); }
+    if (pressed.has('KeyI') && !FOOT.on) { truckModel.wash(); toast('Washer and wipers', '', 1200); }
     if (pressed.has('KeyL')) { lightsOn = !lightsOn; }
     if (pressed.has('KeyQ') && !FOOT.on) { truck.boost = !truck.boost; toast(truck.boost ? 'Power mode on' : 'Power mode off', '', 1400); }
     if (pressed.has('KeyX')) toggleFoot();
@@ -2738,6 +2775,19 @@ function frame(now) {
     });
   }
   if (truckModel.tl) truckModel.tl.emissiveIntensity = truck.ctl.brk > 0.1 && truck.gear !== 0 ? 6 : (truckModel.hl.emissiveIntensity > 0 ? 1.5 : 0);
+  if (G.state === 'drive' || G.state === 'map') {
+    const gq2 = GQ.road;
+    truckModel.update(G.paused ? 0 : dt, {
+      v: truck, t: U.uTime.value, speed: truck.v.dot(truck.fwd || _v1.set(1, 0, 0)), rpm: truck.engineOn ? truck.rpm : 0, gear: truck.gear,
+      fuel: G.fuel / G.tank, water: G.water / 100, cond: G.cond, inv: G.inv, odo: G.odo,
+      radioOn: audio.radioOn, station: audio.station, stationName: audio.stations[audio.station] ? audio.stations[audio.station].name : '',
+      lights: truckModel.hl.emissiveIntensity > 0, boost: truck.boost, heading: Math.atan2(truck.fwd.x, -truck.fwd.z) + (region.conv || 0),
+      rain: G.weather.rain || 0, dust: U.uDust.value, offroad: !gq2, surf: truck.surfCache || 0,
+    });
+    if (cabView()) updateCabLight(dt);
+    $('hud').classList.toggle('cabv', cabView());
+    if (audio.on) audio.cabFilter(cabView());
+  }
   // dust & smoke
   const gq = ground(truck.pos.x, truck.pos.z);
   const offroad = !gq.road;
@@ -2808,7 +2858,7 @@ function frame(now) {
     }
     $('loading').classList.add('hide');
     buildTitle(store.get('save', null));
-    window.__dl = { openMap, mapView, drawMap, MT, raid: () => spawnRaider(), frameSim: (secs) => { for (let i = 0; i < secs * 30; i++) { updateRaiders(1 / 30); for (let k = 0; k < 4; k++) { for (const v of vehicles) v.step(FIXED); for (const v of vehicles) if (v.ai) { collideObstacles(v); collideCars(truck, v); } } } return vehicles.map(v => v.ai ? [+v.pos.distanceTo(truck.pos).toFixed(1), +v.speed.toFixed(1), v.hp, !!v.dead] : 'truck'); }, snap: () => { camInit = false; for (let i = 0; i < 90; i++) updateCamera(1 / 30, truck); lodDirty = true; lodUpdate(); }, sim: (secs, ctl) => { const out = []; const n = Math.round(secs / FIXED); for (let i = 0; i < n; i++) { const wx = wxOf(truck.pos.x), wy = wyOf(truck.pos.z); refreshCarRoads(wx, wy); if (i % 60 === 0) { truck.surfCache = C.surfaceAt(wx, wy, truck.pos.y); lodUpdate(); } truck.ctl = Object.assign({ thr: 0, brk: 0, steer: 0, hb: 0 }, typeof ctl === 'function' ? ctl(i * FIXED, truck) : ctl); truck.step(FIXED); collideObstacles(truck); if (Math.abs(truck.pos.x) > 2500 || Math.abs(truck.pos.z) > 2500) rebase(Math.round(wxOf(truck.pos.x) / 1000) * 1000, Math.round(wyOf(truck.pos.z) / 1000) * 1000); if (i % 120 === 0) out.push([+(i * FIXED).toFixed(1), +truck.speed.toFixed(1), truck.gear, Math.round(truck.rpm), +truck.up.y.toFixed(2), GQ.road ? 1 : 0, +(truck.pos.y - ground(truck.pos.x, truck.pos.z).h).toFixed(2)]); } return out; }, G, truck, C, NODES, scene, renderer, camera, startAt, STARTS, U, vehicles, setCam: (m) => { camMode = m; }, ground, wxOf, wyOf, region: () => region, sunVector, FOOT, updateFoot, toggleFoot, toggleFly, keys, pressed, findInteraction, OBST, WEATHERS, skyNow: () => { updateAtmosphere(0); updateSkyCube(true); updateEnv(true); }, postMat, frameRender: () => { updateSkyCube(false); renderFrame(); } };
+    window.__dl = { openMap, mapView, drawMap, MT, raid: () => spawnRaider(), frameSim: (secs) => { for (let i = 0; i < secs * 30; i++) { updateRaiders(1 / 30); for (let k = 0; k < 4; k++) { for (const v of vehicles) v.step(FIXED); for (const v of vehicles) if (v.ai) { collideObstacles(v); collideCars(truck, v); } } } return vehicles.map(v => v.ai ? [+v.pos.distanceTo(truck.pos).toFixed(1), +v.speed.toFixed(1), v.hp, !!v.dead] : 'truck'); }, snap: () => { camInit = false; for (let i = 0; i < 90; i++) updateCamera(1 / 30, truck); lodDirty = true; lodUpdate(); }, sim: (secs, ctl) => { const out = []; const n = Math.round(secs / FIXED); for (let i = 0; i < n; i++) { const wx = wxOf(truck.pos.x), wy = wyOf(truck.pos.z); refreshCarRoads(wx, wy); if (i % 60 === 0) { truck.surfCache = C.surfaceAt(wx, wy, truck.pos.y); lodUpdate(); } truck.ctl = Object.assign({ thr: 0, brk: 0, steer: 0, hb: 0 }, typeof ctl === 'function' ? ctl(i * FIXED, truck) : ctl); truck.step(FIXED); collideObstacles(truck); if (Math.abs(truck.pos.x) > 2500 || Math.abs(truck.pos.z) > 2500) rebase(Math.round(wxOf(truck.pos.x) / 1000) * 1000, Math.round(wyOf(truck.pos.z) / 1000) * 1000); if (i % 120 === 0) out.push([+(i * FIXED).toFixed(1), +truck.speed.toFixed(1), truck.gear, Math.round(truck.rpm), +truck.up.y.toFixed(2), GQ.road ? 1 : 0, +(truck.pos.y - ground(truck.pos.x, truck.pos.z).h).toFixed(2)]); } return out; }, G, truck, C, NODES, scene, renderer, camera, startAt, STARTS, U, vehicles, setCam: (m) => { camMode = m; }, setView: (yaw, pitch, dist) => { camYaw = yaw; camPitch = pitch; if (dist) camDist = dist; lookIdle = -1e9; }, truckModel, cabView, PAINTS, ground, wxOf, wyOf, region: () => region, sunVector, FOOT, updateFoot, toggleFoot, toggleFly, keys, pressed, findInteraction, OBST, WEATHERS, skyNow: () => { updateAtmosphere(0); updateSkyCube(true); updateEnv(true); }, postMat, frameRender: () => { updateSkyCube(false); renderFrame(); } };
     requestAnimationFrame(frame);
   } catch (e) {
     console.error(e);

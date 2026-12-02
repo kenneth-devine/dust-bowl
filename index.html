@@ -37,6 +37,7 @@ button{font:inherit;color:inherit;cursor:pointer}
 .sh3{background:#5a4d3a;color:#efe6d6;font-size:12px;font-weight:600;letter-spacing:.02em}
 #elev{color:var(--dim)}
 .bl{position:absolute;left:22px;bottom:20px;display:flex;align-items:flex-end;gap:14px;text-shadow:0 2px 6px rgba(0,0,0,.6)}
+#hud.cabv .bl{display:none}
 #spd{font-size:64px;font-weight:800;line-height:.9;font-variant-numeric:tabular-nums;letter-spacing:-.02em}
 .spdu{display:flex;flex-direction:column;gap:6px;padding-bottom:4px}
 #unit{font-size:13px;color:var(--dim)}
@@ -168,6 +169,7 @@ h1 small{display:block;font-size:15px;font-style:normal;font-weight:400;color:va
       <label class="set">Graphics<select id="sQual"><option value="3">Very low</option><option value="0">Low</option><option value="1">Medium</option><option value="2">High</option></select></label>
       <label class="set">Resolution<select id="sRes"><option value="1">Auto (lower it to keep the frame rate)</option><option value="0">Always full</option></select></label>
       <label class="set">Time of day speed<select id="sTime"><option value="0">Frozen</option><option value="1">Real time</option><option value="30">1 day = 48 min</option><option value="120">1 day = 12 min</option></select></label>
+      <label class="set">Truck paint<select id="sPaint"></select></label>
       <label class="set">Drift assist<select id="sAssist"><option value="1">On</option><option value="0">Off</option></select></label>
       <label class="set">Hit trees and rocks<select id="sVegCol"><option value="1">On</option><option value="0">Off (drive through them)</option></select></label>
       <label class="set">Raiders<select id="sRaid"><option value="1">Rare</option><option value="0">Off</option></select></label>
@@ -188,7 +190,8 @@ h1 small{display:block;font-size:15px;font-style:normal;font-weight:400;color:va
         <kbd>G</kbd><span>Drink a bottle of water</span>
         <kbd>V</kbd><span>Patch the truck with scrap</span>
         <kbd>R</kbd><span>Put the truck back on its wheels</span>
-        <kbd>C</kbd><span>Camera: chase, far, hood, roadside</span>
+        <kbd>C</kbd><span>Camera: chase, far, cab, hood, roadside</span>
+        <kbd>I</kbd><span>Washer and wipers (they run by themselves in rain)</span>
         <kbd>L</kbd><span>Headlights</span>
         <kbd>N</kbd><span>Radio (tapes add stations)</span>
         <kbd>M</kbd><span>Road atlas and waypoint</span>
