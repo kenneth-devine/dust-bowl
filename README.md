@@ -7,7 +7,7 @@ It runs in the browser (three.js r170, no build step).
 ## Run it
 
 ```bash
-python3 -m http.server 8765      # from this folder
+python3 tools/serve.py           # http://localhost:8765, caching off so a reload picks up edits
 # open http://localhost:8765
 ```
 
@@ -75,7 +75,9 @@ Key ideas:
 
 ## Controls
 
-W A S D / arrows drive · Space handbrake · Q power mode · X get out / in (on foot: first person, Shift run, Space jump, E search) · Z fly (noclip; mouse wheel sets speed up to 3 km/s, Space up, Ctrl down) · E search / collect water · F jerry can · G drink · V repair · R recover · C camera · I washer and wipers · L lights · N radio · M atlas · P hide HUD · Esc pause. Gamepad supported (B toggles power mode). In the atlas (M), click to set a waypoint, then drop the truck at the nearest road or exactly at the waypoint for off-road exploring. Settings can turn off collisions with trees and rocks.
+W A S D / arrows drive · Space handbrake · H parking brake · Q power mode · X get out / in (on foot: first person, Shift run, Space jump, E search) · Z fly (noclip; mouse wheel sets speed up to 3 km/s, Space up, Ctrl down) · E search / collect water · F jerry can · B drink · V repair · R recover · C camera · I washer and wipers · L lights · N radio · M atlas · P hide HUD · G quick menu · Esc pause. Gamepad supported (B toggles power mode). In the atlas (M), click to set a waypoint (or type coordinates such as `36.998, -110.098`, `36°59'53"N 110°5'54"W`, or a town name), then drop the truck at the nearest road or exactly at the waypoint for off-road exploring. Zoom with the wheel, a trackpad pinch, the + / − buttons or keys; ◎ centres on you. Map styles: Atlas (our relief, OSM water and roads, works offline for places you have been), Roads (Esri street map: street, town and feature names), Topo (Esri topographic) and Satellite (Esri imagery, with an optional roads-and-places labels overlay). The atlas is Web Mercator; its own tiles are rendered in the fetcher worker from the Terrarium and OpenMapTiles tiles of the same z/x/y. Settings can turn off collisions with trees and rocks.
+
+The quick menu (G) stays open while you drive. It sets the time of day and time speed, locks the weather (Auto hands it back to the biome), toggles God mode (no truck damage, no fuel use; remembered), spawns the truck in front of you or on the nearest road (any real road, tracks included; a road more than 1.5 km away loads the world there first), and has dev tools: refill supplies, fly, spawn or clear raiders, hide the HUD, copy lat/lon, and a readout of position, fps, render scale, nodes and pending map tiles.
 
 ## Testing
 

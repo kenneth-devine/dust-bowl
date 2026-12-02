@@ -338,12 +338,13 @@ async function vecTile(z, x, y) {
 
 
 /* ---------------- road atlas tiles ----------------
-   The atlas is drawn in its own lon/lat grid (equirectangular). Level L has
-   d0 / 2^L degrees per pixel and 256 px tiles. Each tile is rendered here:
-   climate tint (from the main thread) x hillshade from Terrarium elevation,
-   then OSM water, rivers and roads from the vector tiles. Raw tiles share the
-   IndexedDB cache with the world, so places you have driven render offline. */
-let TINT = null;                       // { w, h, lon0, lat1, d, px: Uint8ClampedArray RGBA, A = water }
+   The atlas is Web Mercator, so an atlas tile z/x/y lines up exactly with the
+   Terrarium elevation tile and the OpenMapTiles vector tile of the same z/x/y:
+   one download of each per tile, no resampling between grids. Each tile is
+   climate tint (from the main thread) x hillshade, then OSM water, rivers and
+   roads. Raw tiles share the IndexedDB cache with the world, so places you have
+   driven render offline. The main thread asks for z <= 14 and scales up past it. */
+let TINT = null;                       // { w, h, lon0, lat1, d, px: Uint8ClampedArray RGBA, A = land }
 const mDem = new Map(), mVec = new Map();
 const lru = (map, k, make, cap) => {
   let v = map.get(k);
@@ -352,26 +353,27 @@ const lru = (map, k, make, cap) => {
   if (map.size > cap) map.delete(map.keys().next().value);
   return v;
 };
-const mapDem = (z, x, y) => lru(mDem, (z * 16384 + x) * 16384 + y, () => demTile(z, x, y, 2).catch(() => null), 96);
+const mapDem = (z, x, y) => lru(mDem, (z * 16384 + x) * 16384 + y, () => demTile(z, x, y, 2).catch(() => null), 48);
 const WATER_SKIP = new Set(['swimming_pool']);
 const RSTY = {                         // order (draw low first), width px, colour
   rail: [0, 0.8, '#8a8d90'], track: [1, 1.0, '#b48a5a'], path: [1, 0.6, '#a08a6a'], service: [2, 0.7, '#bdb5a4'], minor: [3, 1.0, '#d6cebd'],
   tertiary: [4, 1.3, '#e3d9c2'], secondary: [5, 1.6, '#ecdcb4'], primary: [6, 2.0, '#efcf8c'], trunk: [7, 2.5, '#eab768'], motorway: [8, 3.0, '#e8a33a'],
 };
+// one vector tile in tile pixels (0..256)
 const mapVec = (z, x, y) => lru(mVec, (z * 16384 + x) * 16384 + y, async () => {
   if (!VEC_URL) return null;
   const buf = await getRaw(VEC_URL.replace('{z}', z).replace('{x}', x).replace('{y}', y), true, 2);
   if (!buf) return null;
   const out = { water: [], ways: [], roads: [] };
   if (!buf.byteLength) return out;
-  const layers = parseTile(buf), n = Math.pow(2, z);
-  const norm = (L, pt) => { const sc = 1 / (L.extent * n), a = new Float64Array(pt.length); for (let i = 0; i < pt.length; i += 2) { a[i] = x / n + pt[i] * sc; a[i + 1] = y / n + pt[i + 1] * sc; } return a; };
+  const layers = parseTile(buf);
+  const px = (L, pt) => { const sc = 256 / L.extent, a = new Float32Array(pt.length); for (let i = 0; i < pt.length; i++) a[i] = pt[i] * sc; return a; };
   const WL = layers.water;
-  if (WL) for (const f of features(WL)) if (f.type === 3 && !WATER_SKIP.has(f.props.class)) out.water.push(parts(f.geom).map(r => norm(WL, r)));
+  if (WL) for (const f of features(WL)) if (f.type === 3 && !WATER_SKIP.has(f.props.class)) out.water.push(parts(f.geom).map(r => px(WL, r)));
   const RL = layers.waterway;
   if (RL) for (const f of features(RL)) {
     if (f.type !== 2) continue; const c = String(f.props.class || '');
-    if (c === 'river' || c === 'canal' || (z >= 12 && c === 'stream')) for (const pt of parts(f.geom)) out.ways.push({ w: c === 'stream' ? 0.6 : 1.2, pts: norm(RL, pt) });
+    if (c === 'river' || c === 'canal' || (z >= 12 && c === 'stream')) for (const pt of parts(f.geom)) out.ways.push({ w: c === 'stream' ? 0.6 : 1.2, pts: px(RL, pt) });
   }
   const TL = layers.transportation;
   if (TL) for (const f of features(TL)) {
@@ -381,81 +383,73 @@ const mapVec = (z, x, y) => lru(mVec, (z * 16384 + x) * 16384 + y, async () => {
     if (c === 'service' && (z < 13 || SKIP_SERVICE.has(f.props.service))) continue;
     if ((c === 'minor' || c === 'service') && f.props.surface === 'unpaved') c = 'track';
     const st = RSTY[c]; if (!st) continue;
-    for (const pt of parts(f.geom)) out.roads.push({ st, tun: f.props.brunnel === 'tunnel', ramp: f.props.ramp === 1, pts: norm(TL, pt) });
+    for (const pt of parts(f.geom)) out.roads.push({ st, tun: f.props.brunnel === 'tunnel', ramp: f.props.ramp === 1, pts: px(TL, pt) });
   }
   out.roads.sort((a, b) => a.st[0] - b.st[0]);
   return out;
-}, 48);
+}, 24);
 
 async function mapTile(m) {
   if (!TINT) return null;
-  const { L, i, j } = m, dpx = m.d0 / Math.pow(2, L), lonA = m.lon0 + i * 256 * dpx, latA = m.lat1 - j * 256 * dpx;
-  const D2R = Math.PI / 180;
-  // elevation zoom: Terrarium pixels a bit larger than ours (bilinear upsampling is invisible under hillshade)
-  const zt = Math.max(2, Math.min(13, Math.ceil(Math.log2(360 / (256 * dpx)) - 0.6)));
-  const zv = Math.max(4, Math.min(14, Math.ceil(Math.log2(360 / (256 * dpx)))));
-  const N = 256 * Math.pow(2, zt), S = 258;
-  const mxOf = (lon) => (lon + 180) / 360 * N;
-  const myOf = (lat) => { const p = lat * D2R; return (0.5 - Math.log(Math.tan(Math.PI / 4 + p / 2)) / (2 * Math.PI)) * N; };
-  const cx = new Float64Array(S), cy = new Float64Array(S);
-  for (let k = 0; k < S; k++) { cx[k] = mxOf(lonA + (k - 0.5) * dpx) - 0.5; cy[k] = myOf(latA - (k - 0.5) * dpx) - 0.5; }
-  const tx0 = Math.floor((cx[0] - 1) / 256), tx1 = Math.floor((cx[S - 1] + 2) / 256), ty0 = Math.floor((cy[0] - 1) / 256), ty1 = Math.floor((cy[S - 1] + 2) / 256);
-  // vector tiles over the same box (fetched in parallel with the elevation)
-  const nv = Math.pow(2, zv), gv = (lon) => (lon + 180) / 360 * nv, hv = (lat) => { const p = lat * D2R; return (0.5 - Math.log(Math.tan(Math.PI / 4 + p / 2)) / (2 * Math.PI)) * nv; };
-  const vjobs = [];
-  for (let vx = Math.floor(gv(lonA)); vx <= Math.floor(gv(lonA + 256 * dpx)); vx++) for (let vy = Math.floor(hv(latA)); vy <= Math.floor(hv(latA - 256 * dpx)); vy++) vjobs.push(mapVec(zv, vx, vy));
-  const T = new Map(), djobs = [];
-  for (let tx = tx0; tx <= tx1; tx++) for (let ty = ty0; ty <= ty1; ty++) djobs.push(mapDem(zt, tx, ty).then(h => T.set(tx * 16384 + ty, h)));
-  await Promise.all(djobs);
-  for (const h of T.values()) if (!h) return null;          // missing elevation: the main thread keeps the baked atlas here
-  const vecs = await Promise.all(vjobs);
-  const hp = (X, Y) => T.get(Math.floor(X / 256) * 16384 + Math.floor(Y / 256))[(Y & 255) * 256 + (X & 255)];
-  const H = new Float32Array(S * S);
-  for (let r = 0; r < S; r++) { const y = cy[r], Y = Math.floor(y), fy = y - Y;
-    for (let c = 0; c < S; c++) { const x = cx[c], X = Math.floor(x), fx = x - X;
-      H[r * S + c] = (hp(X, Y) * (1 - fx) + hp(X + 1, Y) * fx) * (1 - fy) + (hp(X, Y + 1) * (1 - fx) + hp(X + 1, Y + 1) * fx) * fy; } }
+  const { z, x, y } = m, D2R = Math.PI / 180, N = 256 * Math.pow(2, z);
+  // elevation: Terrarium up to z13 (~19 m), upsampled inside one tile past that
+  const zd = Math.min(z, 13), f = Math.pow(2, z - zd);
+  const vjob = mapVec(z, x, y);
+  const h0 = await mapDem(zd, Math.floor(x / f), Math.floor(y / f));
+  if (!h0) return null;                                       // missing elevation: the main thread keeps what it has
+  const vec = await vjob;
+  // heights on a 258 x 258 grid (one pixel border, clamped at the tile edge)
+  const S = 258, H = new Float32Array(S * S), ox = (x % f) * 256 / f, oy = (y % f) * 256 / f;
+  for (let r = 0; r < S; r++) {
+    const sy = Math.max(0, Math.min(254.999, oy + (r - 0.5) / f - 0.5)), Y = Math.floor(sy), fy = sy - Y;
+    for (let c = 0; c < S; c++) {
+      const sx = Math.max(0, Math.min(254.999, ox + (c - 0.5) / f - 0.5)), X = Math.floor(sx), fx = sx - X, q = Y * 256 + X;
+      H[r * S + c] = (h0[q] * (1 - fx) + h0[q + 1] * fx) * (1 - fy) + (h0[q + 256] * (1 - fx) + h0[q + 257] * fx) * fy;
+    }
+  }
   // tint (bilinear), hillshade, altitude haze
-  const tp = TINT.px, tw = TINT.w, th = TINT.h, ex = L <= 2 ? 2.6 : L <= 4 ? 1.9 : L <= 6 ? 1.4 : 1.15;
-  const vecOk = vecs.length && vecs.every(v => v);
-  const img = new ImageData(256, 256), d = img.data, dym = dpx * 110574;
+  const tp = TINT.px, tw = TINT.w, th = TINT.h, ex = z <= 8 ? 2.6 : z <= 10 ? 1.9 : z <= 12 ? 1.4 : 1.15;
+  const img = new ImageData(256, 256), d = img.data;
+  const lonT = new Float32Array(256);
+  for (let c = 0; c < 256; c++) lonT[c] = (x * 256 + c + 0.5) / N * 360 - 180;
   for (let r = 0; r < 256; r++) {
-    const lat = latA - (r + 0.5) * dpx, dxm = dpx * 111320 * Math.cos(lat * D2R);
+    const lat = Math.atan(Math.sinh(Math.PI * (1 - 2 * (y * 256 + r + 0.5) / N))) / D2R;
+    const mpp = 40075016.686 * Math.cos(lat * D2R) / N;       // metres per pixel (same both ways in Mercator)
     const ty = Math.max(0, Math.min(th - 1.001, (TINT.lat1 - lat) / TINT.d - 0.5)), ti = Math.floor(ty), tf = ty - ti;
     for (let c = 0; c < 256; c++) {
       const k = (r + 1) * S + c + 1, h = H[k];
-      const gx = (H[k + 1] - H[k - 1]) / (2 * dxm) * ex, gn = (H[k - S] - H[k + S]) / (2 * dym) * ex;
+      const gx = (H[k + 1] - H[k - 1]) / (2 * mpp) * ex, gn = (H[k - S] - H[k + S]) / (2 * mpp) * ex;
       const lam = (0.5 * gx - 0.5 * gn + 0.7071) / Math.sqrt(gx * gx + gn * gn + 1);   // light from the north-west, 45 deg up
       const sh = Math.max(0.28, Math.min(1.18, lam / 0.7071 * 0.7)) * 0.8 + 0.14;
-      const lon = lonA + (c + 0.5) * dpx, tx = Math.max(0, Math.min(tw - 1.001, (lon - TINT.lon0) / TINT.d - 0.5)), tj = Math.floor(tx), tg = tx - tj;
+      const tx = Math.max(0, Math.min(tw - 1.001, (lonT[c] - TINT.lon0) / TINT.d - 0.5)), tj = Math.floor(tx), tg = tx - tj;
       const o = (ti * tw + tj) * 4, o2 = o + tw * 4, w00 = (1 - tg) * (1 - tf), w10 = tg * (1 - tf), w01 = (1 - tg) * tf, w11 = tg * tf;
       const tc = (q) => tp[o + q] * w00 + tp[o + 4 + q] * w10 + tp[o2 + q] * w01 + tp[o2 + 4 + q] * w11;
       const p = (r * 256 + c) * 4;
-      if (!vecOk && tc(3) > 128 && h < 3) { d[p] = 30; d[p + 1] = 44; d[p + 2] = 53; d[p + 3] = 255; continue; }   // coarse sea, no vector data
+      if (!vec && tc(3) > 128 && h < 3) { d[p] = 30; d[p + 1] = 44; d[p + 2] = 53; d[p + 3] = 255; continue; }   // coarse sea, no vector data
       const alt = Math.max(0, Math.min(1, h / 3500)) * 0.5;
       d[p] = (tc(0) * (1 - alt) + 200 * alt) * sh; d[p + 1] = (tc(1) * (1 - alt) + 196 * alt) * sh; d[p + 2] = (tc(2) * (1 - alt) + 188 * alt) * sh; d[p + 3] = 255;
     }
   }
   const cv = new OffscreenCanvas(256, 256), g = cv.getContext('2d');
   g.putImageData(img, 0, 0);
-  const n2 = (a, q) => [((a[q] * 360 - 180) - lonA) / dpx, (latA - Math.atan(Math.sinh(Math.PI * (1 - 2 * a[q + 1]))) / D2R) / dpx];
-  const path = (a) => { let p = n2(a, 0); g.moveTo(p[0], p[1]); for (let q = 2; q < a.length; q += 2) { p = n2(a, q); g.lineTo(p[0], p[1]); } };
-  g.lineJoin = 'round'; g.lineCap = 'round';
-  const vs = vecs.filter(v => v);
-  g.fillStyle = '#1e2c35'; g.beginPath(); for (const v of vs) for (const poly of v.water) for (const ring of poly) path(ring); g.fill('nonzero');
-  g.strokeStyle = '#2a3e4a';
-  for (const v of vs) for (const w of v.ways) { g.lineWidth = w.w * (L >= 6 ? 1.4 : 1); g.beginPath(); path(w.pts); g.stroke(); }
-  const k = L <= 2 ? 0.75 : L <= 4 ? 0.95 : L <= 6 ? 1.25 : 1.7;
-  const roads = vs.flatMap(v => v.roads).sort((a, b) => a.st[0] - b.st[0]);
-  for (const pass of [0, 1]) for (const rd of roads) {
-    const [ord, w, col] = rd.st, casing = pass === 0;
-    if (casing && ord < 3) continue;
-    g.globalAlpha = rd.tun ? 0.45 : 1;
-    g.setLineDash(!casing && (ord <= 1) ? [3 * k, 2.5 * k] : []);
-    g.lineWidth = (rd.ramp ? w * 0.6 : w) * k + (casing ? 1.6 : 0);
-    g.strokeStyle = casing ? 'rgba(22,20,17,.6)' : col;
-    g.beginPath(); path(rd.pts); g.stroke();
+  if (vec) {
+    const path = (a) => { g.moveTo(a[0], a[1]); for (let q = 2; q < a.length; q += 2) g.lineTo(a[q], a[q + 1]); };
+    g.lineJoin = 'round'; g.lineCap = 'round';
+    g.fillStyle = '#1e2c35'; g.beginPath(); for (const poly of vec.water) for (const ring of poly) path(ring); g.fill('nonzero');
+    g.strokeStyle = '#2a3e4a';
+    for (const w of vec.ways) { g.lineWidth = w.w * (z >= 10 ? 1.4 : 1); g.beginPath(); path(w.pts); g.stroke(); }
+    const k = z <= 8 ? 0.75 : z <= 10 ? 0.95 : z <= 12 ? 1.25 : 1.7;
+    for (const pass of [0, 1]) for (const rd of vec.roads) {
+      const [ord, w, col] = rd.st, casing = pass === 0;
+      if (casing && ord < 3) continue;
+      g.globalAlpha = rd.tun ? 0.45 : 1;
+      g.setLineDash(!casing && (ord <= 1) ? [3 * k, 2.5 * k] : []);
+      g.lineWidth = (rd.ramp ? w * 0.6 : w) * k + (casing ? 1.6 : 0);
+      g.strokeStyle = casing ? 'rgba(22,20,17,.6)' : col;
+      g.beginPath(); path(rd.pts); g.stroke();
+    }
+    g.globalAlpha = 1; g.setLineDash([]);
   }
-  g.globalAlpha = 1; g.setLineDash([]);
   return cv.transferToImageBitmap();
 }
 

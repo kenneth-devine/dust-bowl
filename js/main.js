@@ -1182,6 +1182,7 @@ class Vehicle {
   place(x, y, z, yaw) {
     this.pos.set(x, y, z); this.q.setFromAxisAngle(_v1.set(0, 1, 0), yaw); this.v.set(0, 0, 0); this.w.set(0, 0, 0);
     for (const w of this.wheels) { w.comp = w.prevComp = 0.1; }
+    this.anchor = null;
   }
   axes() {
     this.fwd = (this.fwd || new THREE.Vector3()).set(1, 0, 0).applyQuaternion(this.q);
@@ -1294,13 +1295,13 @@ class Vehicle {
         // alone does not break the rear loose (still lets it slide once it is sideways)
         let Fx = this.driveF * (w.front ? 0.4 : 0.6) * 0.5;
         if (this.stab && !this.ctl.hb) Fx = clamp(Fx, -mu * Fz * 0.8, mu * Fz * 0.8);
-        const bmax = 7200 * brkIn * (w.front ? 0.6 : 0.4) + (this.ctl.hb && !w.front ? 9000 : 0);
+        const bmax = this.parked ? 12000 : 7200 * brkIn * (w.front ? 0.6 : 0.4) + (this.ctl.hb && !w.front ? 9000 : 0);
         Fx += -clamp(vf * 5000, -bmax, bmax);
         Fx -= clamp(vf * 3, -1, 1) * S.rr * Fz + (thr < 0.05 ? vf * 18 : 0);
         // lateral (Pacejka-like, falls off past the peak so the truck can slide)
         const alpha = Math.atan2(vs, Math.abs(vf) + 1.2);
         // rear a little grippier than the front: the truck pushes wide before it oversteers
-        let latMu = mu * S.lat * (w.front ? 1 : 1.06) * (this.ctl.hb && !w.front ? 0.45 : 1);
+        let latMu = mu * S.lat * (w.front ? 1 : 1.06) * (this.ctl.hb && !this.parked && !w.front ? 0.45 : 1);
         // peak near 15 deg, then only ~6% less grip when sliding (was ~25%): slides stay slides, not spins
         let Fy = -latMu * Fz * Math.sin(1.3 * Math.atan(8.5 * alpha));
         const lowS = clamp(Math.abs(vf) / 4, 0, 1);
@@ -1356,6 +1357,13 @@ class Vehicle {
     if (!grounded) { // light air control
       _v3.copy(right).multiplyScalar(this.ctl.thr - this.ctl.brk).addScaledVector(up, -this.ctl.steer * 0.8); this.w.addScaledVector(_v3, dt * 1.2);
     }
+    // parking brake (H): once nearly stopped on ground it can grip (under ~37 deg), hold the truck on
+    // its spot. Tyre forces alone let it creep down slopes. A hard knock (> 1.2 m/s) breaks the hold.
+    if (this.parked && grounded >= 3 && up.y > 0.8 && this.speed < 1.2) {
+      if (!this.anchor) this.anchor = this.pos.clone();
+      this.v.x = (this.anchor.x - this.pos.x) * 4; this.v.z = (this.anchor.z - this.pos.z) * 4;
+      this.w.addScaledVector(up, -this.w.dot(up));     // no yaw creep either
+    } else this.anchor = null;
     this.pos.addScaledVector(this.v, dt);
     const wq = _q.set(this.w.x * dt * 0.5, this.w.y * dt * 0.5, this.w.z * dt * 0.5, 0).multiply(this.q);
     this.q.x += wq.x; this.q.y += wq.y; this.q.z += wq.z; this.q.w += wq.w; this.q.normalize();
@@ -1588,6 +1596,14 @@ const focus = () => FOOT.on ? FOOT.pos : truck.pos;
 const FOOT_EYE = 1.65, FOOT_R = 0.4, FOOT_WALK = 7.5, FOOT_RUN = 14, FOOT_JUMP = 7.5, FOOT_G = 22;
 function lockPointer() { try { if (document.pointerLockElement !== canvas) { const r = canvas.requestPointerLock(); if (r && r.catch) r.catch(() => { }); } } catch (e) { } } // can be refused (no focus): drag-look still works
 function unlockPointer() { try { if (document.pointerLockElement) document.exitPointerLock(); } catch (e) { } }
+function setParkBrake(on, msg) {
+  truck.parked = on; truck.anchor = null; audio.thump(on ? 1.2 : 0.6);
+  toast(msg || (on ? 'Handbrake on' : 'Handbrake off'), '', 1300);
+}
+function toggleParkBrake() {
+  if (FOOT.on && Math.hypot(FOOT.pos.x - truck.pos.x, FOOT.pos.z - truck.pos.z) > 8) { toast('Walk back to the truck to reach the handbrake'); return; }
+  setParkBrake(!truck.parked);
+}
 function toggleFoot() {
   if (!FOOT.on) {
     if (truck.speed > 4) { toast('Slow down to get out'); return; }
@@ -1597,6 +1613,7 @@ function toggleFoot() {
     FOOT.pos.y = ground(FOOT.pos.x, FOOT.pos.z, truck.pos.y + 1).h;
     FOOT.v.set(0, 0, 0); FOOT.yaw = Math.atan2(-truck.fwd.z, truck.fwd.x); FOOT.pitch = 0;
     toast('On foot. X: back in the truck · Shift: run · Space: jump · Z: fly · click to look around', '', 5000);
+    if (!truck.parked) toast('The handbrake is off: the truck may roll. H sets it', 'warn', 5000);
     lockPointer();
   } else {
     const d = Math.hypot(FOOT.pos.x - truck.pos.x, FOOT.pos.z - truck.pos.z);
@@ -1735,7 +1752,10 @@ function updateFootCamera(dt) {
 const keys = new Set();
 const pressed = new Set();
 window.addEventListener('keydown', (e) => {
-  if (e.target && (e.target.tagName === 'INPUT' || e.target.tagName === 'SELECT')) return;
+  if (e.target && (e.target.tagName === 'INPUT' || e.target.tagName === 'SELECT')) {
+    if (e.code === 'KeyG' && e.target.closest('#qm')) { e.target.blur(); pressed.add('KeyG'); }   // G still closes the quick menu
+    return;
+  }
   if (!keys.has(e.code)) pressed.add(e.code);
   keys.add(e.code);
   if (['Space', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(e.code) || (FOOT.fly && e.code.startsWith('Control'))) e.preventDefault();
@@ -1910,13 +1930,13 @@ const G = {
   state: 'title', paused: false,
   fuel: 55, tank: 80, water: 85, cond: 100, inv: { cans: 1, bottles: 2, scrap: 2, tapes: 0 },
   time: 7.4, day: 1, odo: 0, states: new Set(), lastState: '', trail: [], waypoint: null,
-  interact: null, interactT: 0, raiderT: 70, thirstT: 0, weather: { kind: 'clear', t: 6, fog: 1.5e-5, dust: 0, cloud: 0.3, target: null }
+  god: !!store.get('god', false), interact: null, interactT: 0, raiderT: 70, thirstT: 0, weather: { kind: 'clear', t: 6, fog: 1.5e-5, dust: 0, cloud: 0.3, target: null }
 };
 function saveGame() {
   if (G.state !== 'drive') return;
   const wx = wxOf(truck.pos.x), wy = wyOf(truck.pos.z);
   truck.axes();
-  store.set('save', { wx, wy, h: truck.pos.y, yaw: Math.atan2(-truck.fwd.z, truck.fwd.x), fuel: G.fuel, water: G.water, cond: G.cond, inv: G.inv, time: G.time, day: G.day, odo: G.odo, states: [...G.states], wp: G.waypoint, station: audio.station });
+  store.set('save', { wx, wy, h: truck.pos.y, yaw: Math.atan2(-truck.fwd.z, truck.fwd.x), fuel: G.fuel, water: G.water, cond: G.cond, inv: G.inv, time: G.time, day: G.day, odo: G.odo, states: [...G.states], wp: G.waypoint, station: audio.station, parked: !!truck.parked });
   store.set('looted', [...looted].slice(-6000));
   store.set('trail', G.trail.slice(-5000));
 }
@@ -1986,7 +2006,7 @@ function updateAtmosphere(dt) {
   const s = sunVector(G.time, region.lat || 39);
   const W = G.weather;
   W.t -= dt * (SET.time || 1) / 3600;
-  if (W.t <= 0) { W.kind = pickWeather(region); W.t = 3 + Math.random() * 9; }
+  if (W.t <= 0) { if (!W.lock) W.kind = pickWeather(region); W.t = 3 + Math.random() * 9; }  // lock: set from the quick menu
   const tw = WEATHERS[W.kind];
   const k = 1 - Math.exp(-dt * 0.05);
   W.fog = lerp(W.fog, tw.fog, k); W.dust = lerp(W.dust, tw.dust, k); W.cloud = lerp(W.cloud, tw.cloud, k);
@@ -2135,8 +2155,9 @@ function findInteraction() {
 }
 function survival(dt) {
   const gameSec = dt * SET.time;
+  if (G.god) { G.fuel = G.tank; G.cond = 100; }   // god mode (quick menu): no fuel use, no damage
   // fuel
-  if (G.fuel > 0) {
+  else if (G.fuel > 0) {
     G.fuel -= (0.00035 + truck.ctl.thr * (truck.rpm / 6000) * 0.0145 * (truck.boost ? 1.5 : 1)) * dt;  // power mode drinks a bit more
     if (G.fuel <= 0) { G.fuel = 0; toast('Out of fuel. Pour in a jerry can (F) or search wrecks nearby.', 'warn', 6000); }
   }
@@ -2145,9 +2166,9 @@ function survival(dt) {
   // water
   G.water = Math.max(0, G.water - gameSec * 100 / (1.3 * 86400));
   $('thirst').style.opacity = G.water < 12 ? (12 - G.water) / 12 : 0;
-  if (G.water < 15 && (G.thirstT -= dt) <= 0) { G.thirstT = 60; toast(G.water <= 0 ? 'You are badly dehydrated. Drink (G) or find water.' : 'You are thirsty. Drink with G.', 'warn', 4500); }
+  if (G.water < 15 && (G.thirstT -= dt) <= 0) { G.thirstT = 60; toast(G.water <= 0 ? 'You are badly dehydrated. Drink (B) or find water.' : 'You are thirsty. Drink with B.', 'warn', 4500); }
   // impacts
-  if (truck.impact > 6) { const dmg = (truck.impact - 6) * 1.6; G.cond = Math.max(0, G.cond - dmg); audio.thump(truck.impact); if (dmg > 4) toast('Truck damaged', 'warn', 1500); }
+  if (truck.impact > 6) { const dmg = G.god ? 0 : (truck.impact - 6) * 1.6; G.cond = Math.max(0, G.cond - dmg); audio.thump(truck.impact); if (dmg > 4) toast('Truck damaged', 'warn', 1500); }
   truck.impact = 0;
   // odometer & trail
   const dd = truck.v.length() * dt; G.odo += dd;
@@ -2161,7 +2182,7 @@ function useItems() {
     else if (G.fuel > G.tank - 5) toast('The tank is full');
     else { G.inv.cans--; G.fuel = Math.min(G.tank, G.fuel + 20); toast('Poured 20 L into the tank'); if (G.cond > 0) truck.engineOn = true; }
   }
-  if (pressed.has('KeyG')) {
+  if (pressed.has('KeyB')) {
     if (G.inv.bottles <= 0) toast('No water left');
     else { G.inv.bottles--; G.water = Math.min(100, G.water + 35); toast('You drink. Warm, but it helps.'); }
   }
@@ -2292,6 +2313,8 @@ function updateHUD(dt) {
   $('gear').textContent = FOOT.on ? (FOOT.fly ? 'FLY' : 'FOOT') : !truck.engineOn ? '—' : truck.gear === 0 ? 'R' : truck.speed < 0.3 && truck.ctl.thr < 0.05 ? 'N' : truck.gear;
   $('rpm').firstChild.style.width = clamp(truck.rpm / 6300 * 100, 0, 100) + '%';
   $('pow').classList.toggle('hide', !truck.boost);
+  $('park').classList.toggle('hide', !truck.parked);
+  $('god').classList.toggle('hide', !G.god);
   const meter = (id, v, max, txt) => { const el = $(id); el.querySelector('i').style.width = clamp(v / max * 100, 0, 100) + '%'; el.querySelector('span').textContent = txt; el.classList.toggle('low', v / max < 0.18); };
   meter('mfuel', G.fuel, G.tank, Math.round(G.fuel) + ' L'); meter('mwater', G.water, 100, Math.round(G.water) + '%'); meter('mcond', G.cond, 100, Math.round(G.cond) + '%');
   $('icans').textContent = G.inv.cans; $('ibot').textContent = G.inv.bottles; $('iscrap').textContent = G.inv.scrap; $('itapes').textContent = G.inv.tapes;
@@ -2328,28 +2351,50 @@ function updateHUD(dt) {
   drawCompass(bearing, wpB, rB);
 }
 
-/* ---------------- atlas (map) ---------------- */
+/* ---------------- atlas (map) ----------------
+   Web Mercator, like every web map, so one view can show our own relief tiles (rendered by
+   the fetcher from Terrarium elevation + OSM vector tiles at the same z/x/y) or standard
+   raster tiles (roads, topo, satellite). mapView: centre in Mercator units (0..1 across the
+   world) and a fractional zoom z (256 * 2^z CSS px across the world). */
 const mapC = $('mapc'), mctx = mapC.getContext('2d');
-let atlasImg = null, mapView = { cx: 0.5, cy: 0.45, z: 1 }, mapDrag = null;
+let atlasImg = null, atlasM = null;
 const GRID = { lon0: -125, lon1: -66.5, lat0: 24, lat1: 50 };
-/* One map grid for everything drawn on the atlas: square pixels of ATLAS_D degrees,
-   ATLAS_W x ATLAS_H of them (data/atlas.json), edges at GRID.lon0 / GRID.lat1. The
-   fetcher's zoomed tiles use the same grid. Normalised map coords (u, v) are fractions
-   of ATLAS_W / ATLAS_H; v = 1 lies just past lat0 (1067 px x ATLAS_D = 26.008 deg). */
+/* The baked atlas (data/atlas.jpg, also the title screen) and the climate tint use a lon/lat
+   grid: square pixels of ATLAS_D degrees, ATLAS_W x ATLAS_H of them, edges at GRID.lon0 /
+   GRID.lat1. Normalised (u, v) are fractions of ATLAS_W / ATLAS_H (title screen clicks). */
 const ATLAS_W = 2400, ATLAS_H = 1067;
 const ATLAS_D = (GRID.lon1 - GRID.lon0) / ATLAS_W;   // degrees per atlas pixel
 const llToN = (lon, lat) => [(lon - GRID.lon0) / (ATLAS_D * ATLAS_W), (GRID.lat1 - lat) / (ATLAS_D * ATLAS_H)];
 const nToLL = (u, v) => [GRID.lon0 + u * ATLAS_D * ATLAS_W, GRID.lat1 - v * ATLAS_D * ATLAS_H];
 const LLB = [0, 0, 0];
 function worldToN(wx, wy) { C.inv(wx, wy, LLB); return llToN(LLB[0], LLB[1]); }
-function mapXform() {
-  const W = mapC.width, H = mapC.height, iw = atlasImg.width, ih = atlasImg.height;
-  const base = Math.min(W / iw, H / ih) * mapView.z;
-  return { s: base, ox: W / 2 - mapView.cx * iw * base, oy: H / 2 - mapView.cy * ih * base, iw, ih };
-}
-/* Zoomed in, the atlas is drawn from 256 px tiles rendered by the fetcher (real
-   relief, OSM water and roads). Level L has 2^L tile pixels per atlas pixel. */
-const MT = { tiles: new Map(), pend: new Set(), tint: false, raf: 0, LMAX: 8 };
+const MDEG = Math.PI / 180;
+const mercX = (lon) => (lon + 180) / 360;
+const mercY = (lat) => 0.5 - Math.log(Math.tan(Math.PI / 4 + lat * MDEG / 2)) / (2 * Math.PI);
+const lonOfM = (x) => x * 360 - 180;
+const latOfM = (y) => Math.atan(Math.sinh(Math.PI * (1 - 2 * y))) / MDEG;
+function worldToM(wx, wy, out = [0, 0]) { C.inv(wx, wy, LLB); out[0] = mercX(LLB[0]); out[1] = mercY(LLB[1]); return out; }
+const mapView = { mx: mercX(-96), my: mercY(38.5), z: 4.6 };
+const ESRI = 'https://server.arcgisonline.com/ArcGIS/rest/services/';
+const MAP_STYLES = {
+  atlas: { name: 'Atlas', own: true, max: 14, attr: 'Relief: Terrain Tiles (Mapzen, USGS 3DEP) · water and roads © OpenStreetMap contributors, OpenFreeMap' },
+  roads: { name: 'Roads', max: 19, url: (z, x, y) => `${ESRI}World_Street_Map/MapServer/tile/${z}/${y}/${x}`, attr: 'Esri, HERE, Garmin, USGS, EPA, NPS, © OpenStreetMap contributors' },
+  topo: { name: 'Topo', max: 18, url: (z, x, y) => `${ESRI}World_Topo_Map/MapServer/tile/${z}/${y}/${x}`, attr: 'Esri, USGS, NPS, HERE, Garmin, FAO, NOAA' },
+  sat: { name: 'Satellite', max: 18, labels: true, url: (z, x, y) => `${ESRI}World_Imagery/MapServer/tile/${z}/${y}/${x}`, attr: 'Imagery: Esri, Maxar, Earthstar Geographics, USDA, USGS' },
+  satRoads: { overlay: true, max: 18, url: (z, x, y) => `${ESRI}Reference/World_Transportation/MapServer/tile/${z}/${y}/${x}` },
+  satPlaces: { overlay: true, max: 18, url: (z, x, y) => `${ESRI}Reference/World_Boundaries_and_Places/MapServer/tile/${z}/${y}/${x}` },
+};
+if (!MAP_STYLES[SET.mapStyle] || MAP_STYLES[SET.mapStyle].overlay) SET.mapStyle = 'atlas';
+if (SET.mapLabels == null) SET.mapLabels = 1;
+const mapMaxZ = () => SET.mapStyle === 'atlas' && !(LV.on && LV.f) ? 8.5 : 18.5;   // offline: the built-in atlas is ~3.7 km a pixel
+const MAP_MINZ = 3;
+/* Tiles: key style/z/x/y -> { b: image or bitmap once loaded, loading, fail }. Raster tiles load as
+   <img> (at most 16 at once, off-screen ones are cancelled); own tiles come from the fetcher worker,
+   which drops queued tiles the view no longer needs ('mapwant'). New tiles are only requested once
+   the view has been still for a moment, so a fast pan or zoom does not queue every level it passes. */
+const MT = { tiles: new Map(), tint: false, raf: 0, loads: 0, moveT: 0, settleTO: 0, trail: null, trailN: -1, places: null };
+const mapRedraw = () => { if (!MT.raf) MT.raf = requestAnimationFrame(() => { MT.raf = 0; drawMap(); }); };
+const mapMoved = () => { MT.moveT = performance.now(); mapRedraw(); };
 function mapTint() {   // climate colours without shading or roads, same palette as tools/bake.py
   const w = 1170, h = 520, d = (GRID.lon1 - GRID.lon0) / w, px = new Uint8ClampedArray(w * h * 4), o = [0, 0, 0];
   const pal = C.meta.climCodes.map((c) => c.startsWith('BW') ? [196, 160, 112] : c.startsWith('BS') ? [170, 150, 100] : c.startsWith('Cs') ? [140, 140, 90]
@@ -2370,121 +2415,293 @@ function mapTint() {   // climate colours without shading or roads, same palette
   }
   LV.f.postMessage({ type: 'tint', tint: { w, h, lon0: GRID.lon0, lat1: GRID.lat1, d, px } }, [px.buffer]);
 }
-function onMapTile(m) {
-  MT.pend.delete(m.key);
-  if (m.dropped) return;
-  MT.tiles.set(m.key, m.bmp);
-  if (!m.bmp) setTimeout(() => { if (MT.tiles.get(m.key) === null) MT.tiles.delete(m.key); }, 30000);   // retry failed tiles later
-  while (MT.tiles.size > 240) { const [k, b] = MT.tiles.entries().next().value; if (b) b.close(); MT.tiles.delete(k); }
-  if (G.state === 'map' || !$('map').classList.contains('hide')) { if (!MT.raf) MT.raf = requestAnimationFrame(() => { MT.raf = 0; drawMap(); }); }
+/* the baked atlas warped once into Mercator (only rows move: longitude is linear in both).
+   tools/bake.py samples atlas.jpg with pixel centres from edge to edge of GRID. */
+function bakeAtlasM() {
+  const iw = atlasImg.width, ih = atlasImg.height, dl = (GRID.lon1 - GRID.lon0) / (iw - 1), da = (GRID.lat1 - GRID.lat0) / (ih - 1);
+  const lonL = GRID.lon0 - dl / 2, lonR = GRID.lon1 + dl / 2, latT = GRID.lat1 + da / 2, latB = GRID.lat0 - da / 2;
+  const x0 = mercX(lonL), x1 = mercX(lonR), y0 = mercY(latT), y1 = mercY(latB);
+  const H = Math.round(iw * (y1 - y0) / (x1 - x0)), cv = document.createElement('canvas'); cv.width = iw; cv.height = H;
+  const g = cv.getContext('2d');
+  for (let r = 0; r < H; r++) {
+    const lat = latOfM(y0 + (r + 0.5) / H * (y1 - y0)), sy = clamp((latT - lat) / (latT - latB) * ih, 0, ih - 1);
+    g.drawImage(atlasImg, 0, Math.floor(sy), iw, 1, 0, r, iw, 1);
+  }
+  atlasM = { cv, x0, x1, y0, y1 };
 }
-function drawMapTiles(X, c) {
-  const L = clamp(Math.ceil(Math.log2(X.s) - 0.2), 0, MT.LMAX);
-  if (L === 0) return;
-  if (!MT.tint) { MT.tint = true; mapTint(); }
-  const T = 256 / 2 ** L, nx = Math.ceil(X.iw / T), ny = Math.ceil(X.ih / T);
-  const i0 = Math.max(0, Math.floor(-X.ox / X.s / T)), i1 = Math.min(nx - 1, Math.floor((mapC.width - X.ox) / X.s / T));
-  const j0 = Math.max(0, Math.floor(-X.oy / X.s / T)), j1 = Math.min(ny - 1, Math.floor((mapC.height - X.oy) / X.s / T));
-  const want = [], ci = (i0 + i1) / 2, cj = (j0 + j1) / 2;
-  c.imageSmoothingQuality = 'high';
-  for (let j = j0; j <= j1; j++) for (let i = i0; i <= i1; i++) {
-    const key = L + '/' + i + '/' + j, dx = X.ox + i * T * X.s, dy = X.oy + j * T * X.s, ds = T * X.s;
-    const b = MT.tiles.get(key);
-    if (b) { MT.tiles.delete(key); MT.tiles.set(key, b); c.drawImage(b, dx, dy, ds + 0.5, ds + 0.5); continue; }
-    if (b === undefined) { want.push(key); if (!MT.pend.has(key)) { MT.pend.add(key); LV.f.postMessage({ type: 'maptile', key, L, i, j, d0: ATLAS_D, lon0: GRID.lon0, lat1: GRID.lat1, pri: -3 + Math.hypot(i - ci, j - cj) * 0.01 }); } }
-    for (let pl = L - 1; pl >= 1; pl--) {   // stand-in: a coarser tile we already have
-      const f = 2 ** (L - pl), pb = MT.tiles.get(pl + '/' + Math.floor(i / f) + '/' + Math.floor(j / f));
-      if (pb) { const sw = 256 / f; c.drawImage(pb, (i % f) * sw, (j % f) * sw, sw, sw, dx, dy, ds + 0.5, ds + 0.5); break; }
+function onMapTile(m) {
+  const e = MT.tiles.get(m.key);
+  if (!e || !e.loading) { if (m.bmp) m.bmp.close(); return; }
+  e.loading = false;
+  if (m.dropped) { MT.tiles.delete(m.key); return; }
+  if (m.bmp) e.b = m.bmp;
+  else { e.fail = true; setTimeout(() => { if (MT.tiles.get(m.key) === e) MT.tiles.delete(m.key); }, 30000); }   // retry failed tiles later
+  if (!$('map').classList.contains('hide')) mapRedraw();
+}
+function dropTile(k, e) {
+  if (e.img) { e.img.onload = e.img.onerror = null; if (e.loading) { e.img.src = ''; MT.loads--; } }
+  else if (e.b && e.b.close) e.b.close();
+  MT.tiles.delete(k);
+}
+function requestTile(st, key, z, x, y, pri, hd) {
+  const S = MAP_STYLES[st], e = { loading: true };
+  MT.tiles.set(key, e);
+  if (S.own) { LV.f.postMessage({ type: 'maptile', key, z, x, y, pri }); return; }
+  const img = new Image(); e.img = img; img.decoding = 'async'; MT.loads++;
+  img.onload = () => { e.loading = false; e.b = img; MT.loads--; mapRedraw(); };
+  img.onerror = () => { e.loading = false; e.fail = true; MT.loads--; setTimeout(() => { if (MT.tiles.get(key) === e) MT.tiles.delete(key); }, 30000); mapRedraw(); };
+  img.src = S.url(z, x, y, hd);
+}
+// one tile layer: loaded tiles, else the nearest loaded ancestor (or children) as a stand-in
+function drawTileLayer(c, st, V, want) {
+  const S = MAP_STYLES[st], hd = S.hd && V.dpr > 1.2;
+  const Z = clamp(Math.round(mapView.z + (V.dpr > 1.2 && !S.hd && !S.own ? 0.35 : 0)), 0, S.max);
+  const n = 2 ** Z, ts = V.s / n;
+  const x0 = Math.max(0, Math.floor(-V.ox / ts)), x1 = Math.min(n - 1, Math.floor((V.W - V.ox) / ts));
+  const y0 = Math.max(0, Math.floor(-V.oy / ts)), y1 = Math.min(n - 1, Math.floor((V.H - V.oy) / ts));
+  const cx = (V.W / 2 - V.ox) / ts, cy = (V.H / 2 - V.oy) / ts, pre = st + (hd ? '@' : '/');
+  for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) {
+    if (S.own && !inAtlas(x, y, Z)) continue;
+    const key = pre + Z + '/' + x + '/' + y, dx = V.ox + x * ts, dy = V.oy + y * ts;
+    const e = MT.tiles.get(key);
+    if (e && e.b) { MT.tiles.delete(key); MT.tiles.set(key, e); c.drawImage(e.b, dx, dy, ts + 0.5, ts + 0.5); continue; }
+    if (!e) want.push({ st, key, Z, x, y, hd, d: Math.hypot(x + 0.5 - cx, y + 0.5 - cy) });
+    else want.push({ key, keep: true });
+    let done = false;
+    for (let k = 1; k <= 8 && Z - k >= 0 && !done; k++) {
+      const f = 2 ** k, pe = MT.tiles.get(pre + (Z - k) + '/' + Math.floor(x / f) + '/' + Math.floor(y / f));
+      if (pe && pe.b) { const sz = (pe.b.naturalWidth || pe.b.width) / f; c.drawImage(pe.b, (x % f) * sz, (y % f) * sz, sz, sz, dx, dy, ts + 0.5, ts + 0.5); done = true; }
+    }
+    if (!done && Z < S.max) for (let q = 0; q < 4; q++) {
+      const ce = MT.tiles.get(pre + (Z + 1) + '/' + (x * 2 + (q & 1)) + '/' + (y * 2 + (q >> 1)));
+      if (ce && ce.b) c.drawImage(ce.b, dx + (q & 1) * ts / 2, dy + (q >> 1) * ts / 2, ts / 2 + 0.5, ts / 2 + 0.5);
     }
   }
-  LV.f.postMessage({ type: 'mapwant', keys: want });
-  for (const k of [...MT.pend]) if (!want.includes(k)) MT.pend.delete(k);
+}
+// own tiles only over the lower 48 (the climate tint stops at the grid)
+function inAtlas(x, y, z) {
+  const n = 2 ** z, lonA = lonOfM(x / n), lonB = lonOfM((x + 1) / n), latA = latOfM(y / n), latB = latOfM((y + 1) / n);
+  return lonB > GRID.lon0 && lonA < GRID.lon1 && latA > GRID.lat0 && latB < GRID.lat1;
+}
+function issueTiles(want) {
+  const keep = new Set(want.map(w => w.key));
+  // cancel what the view no longer shows
+  for (const [k, e] of MT.tiles) if (e.loading && !keep.has(k)) { if (e.img) dropTile(k, e); else MT.tiles.delete(k); }
+  if (LV.on && LV.f) LV.f.postMessage({ type: 'mapwant', keys: [...keep] });
+  const settled = performance.now() - MT.moveT > 140;
+  if (!settled) { clearTimeout(MT.settleTO); MT.settleTO = setTimeout(mapRedraw, 160); return; }
+  const fresh = want.filter(w => !w.keep).sort((a, b) => a.d - b.d);
+  let own = 0; for (const e of MT.tiles.values()) if (e.loading && !e.img) own++;
+  for (const w of fresh) {
+    const S = MAP_STYLES[w.st];
+    if (S.own) { if (!(LV.on && LV.f) || own >= 24) continue; own++; }
+    else if (MT.loads >= 16) continue;
+    requestTile(w.st, w.key, w.Z, w.x, w.y, -3 + w.d * 0.01, w.hd);
+  }
+  // keep the cache bounded (oldest first, never what is on screen or loading)
+  if (MT.tiles.size > 600) for (const [k, e] of MT.tiles) { if (MT.tiles.size <= 500) break; if (!e.loading && !keep.has(k)) dropTile(k, e); }
 }
 let bakedMapLines = null;
-function drawBakedRoads(X, c, dpr) {   // offline: crisp vector highways over the atlas
-  if (!bakedMapLines) bakedMapLines = C.lines.filter(l => l.kind === 0).map(l => { const a = new Float32Array(l.n * 2); for (let i = 0; i < l.n; i++) { const n = worldToN(l.px[i], l.py[i]); a[i * 2] = n[0]; a[i * 2 + 1] = n[1]; } return { cls: l.cls, a }; });
-  const sx = X.iw * X.s, sy = X.ih * X.s, k = clamp(mapView.z / 6, 0.8, 2);
+function drawBakedRoads(V, c) {   // offline: crisp vector highways over the atlas
+  if (!bakedMapLines) bakedMapLines = C.lines.filter(l => l.kind === 0).map(l => { const a = new Float64Array(l.n * 2), m = [0, 0]; for (let i = 0; i < l.n; i++) { worldToM(l.px[i], l.py[i], m); a[i * 2] = m[0]; a[i * 2 + 1] = m[1]; } return { cls: l.cls, a }; });
+  const k = clamp((mapView.z - 5) / 2, 0.8, 2);
   for (const cls of [2, 1, 0]) {
-    c.strokeStyle = ['#e8a33a', '#e8c27a', '#d8ccb0'][cls]; c.lineWidth = [2.6, 1.8, 1.2][cls] * k * dpr; c.beginPath();
-    for (const l of bakedMapLines) { if (l.cls !== cls) continue; const a = l.a; c.moveTo(X.ox + a[0] * sx, X.oy + a[1] * sy); for (let i = 2; i < a.length; i += 2) c.lineTo(X.ox + a[i] * sx, X.oy + a[i + 1] * sy); }
+    c.strokeStyle = ['#e8a33a', '#e8c27a', '#d8ccb0'][cls]; c.lineWidth = [2.6, 1.8, 1.2][cls] * k * V.dpr; c.beginPath();
+    for (const l of bakedMapLines) { if (l.cls !== cls) continue; const a = l.a; c.moveTo(V.ox + a[0] * V.s, V.oy + a[1] * V.s); for (let i = 2; i < a.length; i += 2) c.lineTo(V.ox + a[i] * V.s, V.oy + a[i + 1] * V.s); }
     c.stroke();
   }
+}
+function mapXform() {
+  const dpr = Math.min(2, window.devicePixelRatio || 1), W = mapC.width, H = mapC.height, s = 256 * 2 ** mapView.z * dpr;
+  return { dpr, W, H, s, ox: W / 2 - mapView.mx * s, oy: H / 2 - mapView.my * s };
 }
 function drawMap() {
   if (!atlasImg) return;
   const dpr = Math.min(2, window.devicePixelRatio || 1);
-  mapC.width = mapC.clientWidth * dpr; mapC.height = mapC.clientHeight * dpr;
-  const X = mapXform(), c = mctx;
-  c.fillStyle = '#0d0f10'; c.fillRect(0, 0, mapC.width, mapC.height);
-  c.imageSmoothingQuality = 'high';
-  // tools/bake.py samples atlas.jpg with pixel centres from edge to edge of GRID
-  // (lon0..lon1 over MW-1 steps, lat1..lat0 over MH-1), so in map pixels it is a
-  // touch larger than ATLAS_W x ATLAS_H and starts half a sample before the edge.
-  const ax = (GRID.lon1 - GRID.lon0) / (X.iw - 1) / ATLAS_D, ay = (GRID.lat1 - GRID.lat0) / (X.ih - 1) / ATLAS_D;
-  c.drawImage(atlasImg, X.ox - 0.5 * ax * X.s, X.oy - 0.5 * ay * X.s, X.iw * ax * X.s, X.ih * ay * X.s);
-  if (LV.on && LV.f) drawMapTiles(X, c); else if (mapView.z > 2) drawBakedRoads(X, c, dpr);
-  const P = (n) => [X.ox + n[0] * X.iw * X.s, X.oy + n[1] * X.ih * X.s];
-  // trail
-  if (G.trail.length > 1) {
-    c.strokeStyle = 'rgba(232,163,58,.95)'; c.lineWidth = 2.5 * dpr; c.beginPath();
+  const cw = Math.round(mapC.clientWidth * dpr), ch = Math.round(mapC.clientHeight * dpr);
+  if (mapC.width !== cw || mapC.height !== ch) { mapC.width = cw; mapC.height = ch; }
+  if (!atlasM) bakeAtlasM();
+  const V = mapXform(), c = mctx, st = SET.mapStyle, own = LV.on && LV.f;
+  c.fillStyle = '#0d0f10'; c.fillRect(0, 0, V.W, V.H);
+  c.imageSmoothingEnabled = true; c.imageSmoothingQuality = 'high';
+  c.drawImage(atlasM.cv, V.ox + atlasM.x0 * V.s, V.oy + atlasM.y0 * V.s, (atlasM.x1 - atlasM.x0) * V.s, (atlasM.y1 - atlasM.y0) * V.s);
+  const want = [];
+  if (st === 'atlas') {
+    if (own && mapView.z > 5.6) { if (!MT.tint) { MT.tint = true; mapTint(); } drawTileLayer(c, 'atlas', V, want); }
+    else if (!own && mapView.z > 5.5) drawBakedRoads(V, c);
+  } else {
+    drawTileLayer(c, st, V, want);
+    if (st === 'sat' && SET.mapLabels) { drawTileLayer(c, 'satRoads', V, want); drawTileLayer(c, 'satPlaces', V, want); }
+  }
+  issueTiles(want);
+  const P = (m) => [V.ox + m[0] * V.s, V.oy + m[1] * V.s];
+  // trail (projected once, then extended)
+  if (MT.trailN > G.trail.length || !MT.trail) { MT.trail = []; MT.trailN = 0; }
+  for (; MT.trailN < G.trail.length; MT.trailN++) MT.trail.push(worldToM(G.trail[MT.trailN][0], G.trail[MT.trailN][1]));
+  if (MT.trail.length > 1) {
+    c.strokeStyle = 'rgba(232,163,58,.95)'; c.lineWidth = 2.5 * dpr; c.lineJoin = 'round'; c.beginPath();
     let prev = null;
-    for (const [x, y] of G.trail) { const p = P(worldToN(x, y)); if (prev && Math.hypot(p[0] - prev[0], p[1] - prev[1]) > 60 * dpr) c.moveTo(p[0], p[1]); else c.lineTo(p[0], p[1]); prev = p; }
+    for (const m of MT.trail) { const p = P(m); if (prev && Math.hypot(p[0] - prev[0], p[1] - prev[1]) > 60 * dpr) c.moveTo(p[0], p[1]); else c.lineTo(p[0], p[1]); prev = p; }
     c.stroke();
   }
-  // labels
-  c.textAlign = 'left'; c.font = `${600} ${12 * dpr}px Overpass, sans-serif`;
-  const minPop = mapView.z < 2 ? 600000 : mapView.z < 4 ? 150000 : mapView.z < 8 ? 30000 : mapView.z < 40 ? 2000 : 0;
-  for (const p of C.places) {
-    if (p.pop < minPop) continue;
-    const q = P(worldToN(p.x, p.y));
-    if (q[0] < -50 || q[1] < -50 || q[0] > mapC.width + 50 || q[1] > mapC.height + 50) continue;
-    c.fillStyle = 'rgba(15,17,19,.85)'; c.beginPath(); c.arc(q[0], q[1], 3 * dpr, 0, 7); c.fill();
-    c.fillStyle = '#efe6d6'; c.strokeStyle = 'rgba(0,0,0,.7)'; c.lineWidth = 3 * dpr; c.strokeText(p.name, q[0] + 6 * dpr, q[1] + 4 * dpr); c.fillText(p.name, q[0] + 6 * dpr, q[1] + 4 * dpr);
+  // town labels: our own style only (the other maps carry their own)
+  if (st === 'atlas') {
+    if (!MT.places) MT.places = C.places.map(p => ({ p, m: worldToM(p.x, p.y) }));
+    c.textAlign = 'left'; c.font = `${600} ${12 * dpr}px Overpass, sans-serif`; c.lineWidth = 3 * dpr; c.strokeStyle = 'rgba(0,0,0,.7)';
+    const z = mapView.z, minPop = z < 5 ? 600000 : z < 6 ? 150000 : z < 7 ? 30000 : z < 9.5 ? 2000 : 0;
+    for (const { p, m } of MT.places) {
+      if (p.pop < minPop) continue;
+      const q = P(m);
+      if (q[0] < -50 || q[1] < -50 || q[0] > V.W + 50 || q[1] > V.H + 50) continue;
+      c.fillStyle = 'rgba(15,17,19,.85)'; c.beginPath(); c.arc(q[0], q[1], 3 * dpr, 0, 7); c.fill();
+      c.fillStyle = '#efe6d6'; c.strokeText(p.name, q[0] + 6 * dpr, q[1] + 4 * dpr); c.fillText(p.name, q[0] + 6 * dpr, q[1] + 4 * dpr);
+    }
   }
-  if (G.waypoint) { const q = P(worldToN(G.waypoint[0], G.waypoint[1])); c.strokeStyle = '#e8a33a'; c.lineWidth = 3 * dpr; c.beginPath(); c.arc(q[0], q[1], 9 * dpr, 0, 7); c.stroke(); c.beginPath(); c.moveTo(q[0], q[1] - 16 * dpr); c.lineTo(q[0], q[1] + 16 * dpr); c.moveTo(q[0] - 16 * dpr, q[1]); c.lineTo(q[0] + 16 * dpr, q[1]); c.stroke(); }
+  if (G.waypoint) {
+    const q = P(worldToM(G.waypoint[0], G.waypoint[1]));
+    for (const [col, w] of [['rgba(0,0,0,.55)', 5.5], ['#e8a33a', 3]]) {
+      c.strokeStyle = col; c.lineWidth = w * dpr; c.beginPath(); c.arc(q[0], q[1], 9 * dpr, 0, 7); c.stroke();
+      c.beginPath(); c.moveTo(q[0], q[1] - 16 * dpr); c.lineTo(q[0], q[1] + 16 * dpr); c.moveTo(q[0] - 16 * dpr, q[1]); c.lineTo(q[0] + 16 * dpr, q[1]); c.stroke();
+    }
+  }
   if (G.state === 'drive' || G.state === 'map') {
-    const wx = wxOf(focus().x), wy = wyOf(focus().z), q = P(worldToN(wx, wy));
+    const wx = wxOf(focus().x), wy = wyOf(focus().z), q = P(worldToM(wx, wy));
     truck.axes(); const a = Math.atan2(truck.fwd.x, -truck.fwd.z) + (region.conv || 0);
     c.save(); c.translate(q[0], q[1]); c.rotate(a); c.fillStyle = '#fff'; c.strokeStyle = '#111'; c.lineWidth = 2 * dpr;
     c.beginPath(); c.moveTo(0, -11 * dpr); c.lineTo(7 * dpr, 8 * dpr); c.lineTo(0, 4 * dpr); c.lineTo(-7 * dpr, 8 * dpr); c.closePath(); c.fill(); c.stroke(); c.restore();
     let info = `You are near <b>${$('place').textContent}</b>. ${region.biome}, climate ${region.clim}.`;
     if (G.waypoint) info += ` Waypoint ${fmtDist(Math.hypot(G.waypoint[0] - wx, G.waypoint[1] - wy))} away in a straight line.`;
-    $('mapinfo').innerHTML = info;
+    if ($('mapinfo').dataset.info !== info) { $('mapinfo').dataset.info = info; $('mapinfo').innerHTML = info; }
   }
+  $('mattr').textContent = (MAP_STYLES[st].attr || '');
 }
-mapC.addEventListener('mousedown', (e) => { mapDrag = { x: e.clientX, y: e.clientY, cx: mapView.cx, cy: mapView.cy, moved: false }; });
-window.addEventListener('mousemove', (e) => {
+// screen (CSS px relative to the canvas) <-> Mercator
+function mapAt(px, py) { const s = 256 * 2 ** mapView.z; return [mapView.mx + (px - mapC.clientWidth / 2) / s, mapView.my + (py - mapC.clientHeight / 2) / s]; }
+function mapZoomTo(nz, px, py) {   // keep the point under (px, py) fixed
+  nz = clamp(nz, MAP_MINZ, mapMaxZ());
+  if (px == null) { px = mapC.clientWidth / 2; py = mapC.clientHeight / 2; }
+  const m = mapAt(px, py), s = 256 * 2 ** nz;
+  mapView.mx = m[0] - (px - mapC.clientWidth / 2) / s; mapView.my = m[1] - (py - mapC.clientHeight / 2) / s; mapView.z = nz;
+  mapMoved();
+}
+let zoomAnim = 0;
+function mapZoomBy(d) {   // buttons and keys: a short eased step
+  const z0 = mapView.z, z1 = clamp(Math.round((z0 + d) * 2) / 2, MAP_MINZ, mapMaxZ()), t0 = performance.now();
+  cancelAnimationFrame(zoomAnim);
+  const step = (now) => { const t = Math.min(1, (now - t0) / 200), e = t * (2 - t); mapZoomTo(z0 + (z1 - z0) * e); if (t < 1) zoomAnim = requestAnimationFrame(step); };
+  zoomAnim = requestAnimationFrame(step);
+}
+function mapCenter(mx, my, z) { mapView.mx = mx; mapView.my = my; if (z != null) mapView.z = clamp(z, MAP_MINZ, mapMaxZ()); mapMoved(); }
+function setWaypointLL(lon, lat) { G.waypoint = C.fwd(lon, lat); mapRedraw(); }
+// pointer input: drag pans (mouse, pen, one finger), two fingers pinch; a click without a drag sets the waypoint
+const mapPtrs = new Map(); let mapDrag = null, mapPinch = null;
+const relXY = (e) => { const r = mapC.getBoundingClientRect(); return [e.clientX - r.left, e.clientY - r.top]; };
+mapC.addEventListener('pointerdown', (e) => {
+  mapC.setPointerCapture(e.pointerId); mapPtrs.set(e.pointerId, relXY(e));
+  if (mapPtrs.size === 1) mapDrag = { p: relXY(e), mx: mapView.mx, my: mapView.my, moved: false };
+  else if (mapPtrs.size === 2) { const [a, b] = [...mapPtrs.values()]; mapPinch = { d: Math.hypot(a[0] - b[0], a[1] - b[1]), z: mapView.z }; if (mapDrag) mapDrag.moved = true; }
+});
+mapC.addEventListener('pointermove', (e) => {
+  const p = relXY(e);
+  const m = mapAt(p[0], p[1]); $('mcur').textContent = `${latOfM(m[1]).toFixed(5)}, ${lonOfM(m[0]).toFixed(5)}`;
+  if (!mapPtrs.has(e.pointerId)) return;
+  mapPtrs.set(e.pointerId, p);
+  if (mapPinch && mapPtrs.size >= 2) {
+    const [a, b] = [...mapPtrs.values()], d = Math.hypot(a[0] - b[0], a[1] - b[1]);
+    mapZoomTo(mapPinch.z + Math.log2(d / Math.max(1, mapPinch.d)), (a[0] + b[0]) / 2, (a[1] + b[1]) / 2); return;
+  }
   if (!mapDrag) return;
-  const X = mapXform(), dpr = mapC.width / mapC.clientWidth;
-  const dx = (e.clientX - mapDrag.x) * dpr, dy = (e.clientY - mapDrag.y) * dpr;
+  const dx = p[0] - mapDrag.p[0], dy = p[1] - mapDrag.p[1];
   if (Math.abs(dx) + Math.abs(dy) > 4) mapDrag.moved = true;
-  mapView.cx = mapDrag.cx - dx / (X.iw * X.s); mapView.cy = mapDrag.cy - dy / (X.ih * X.s); drawMap();
+  const s = 256 * 2 ** mapView.z; mapView.mx = mapDrag.mx - dx / s; mapView.my = mapDrag.my - dy / s; mapMoved();
 });
-window.addEventListener('mouseup', (e) => {
-  if (!mapDrag) return;
+const mapUp = (e) => {
+  if (!mapPtrs.has(e.pointerId)) return;
+  mapPtrs.delete(e.pointerId);
+  if (mapPtrs.size < 2) mapPinch = null;
+  if (mapPtrs.size > 0) { const p = [...mapPtrs.values()][0]; mapDrag = { p, mx: mapView.mx, my: mapView.my, moved: true }; return; }
   const d = mapDrag; mapDrag = null;
-  if (d.moved || $('map').classList.contains('hide')) return;
-  const X = mapXform(), dpr = mapC.width / mapC.clientWidth, r = mapC.getBoundingClientRect();
-  const u = ((e.clientX - r.left) * dpr - X.ox) / (X.iw * X.s), v = ((e.clientY - r.top) * dpr - X.oy) / (X.ih * X.s);
-  const [lon, lat] = nToLL(u, v); G.waypoint = C.fwd(lon, lat); drawMap();
-});
-mapC.addEventListener('wheel', (e) => {
+  if (!d || d.moved || e.type === 'pointercancel' || $('map').classList.contains('hide')) return;
+  const p = relXY(e), m = mapAt(p[0], p[1]); setWaypointLL(lonOfM(m[0]), latOfM(m[1]));
+};
+mapC.addEventListener('pointerup', mapUp); mapC.addEventListener('pointercancel', mapUp);
+mapC.addEventListener('wheel', (e) => {   // smooth for trackpads (pinch arrives as ctrl+wheel), steps for mouse wheels
   e.preventDefault();
-  const X = mapXform(), dpr = mapC.width / mapC.clientWidth, r = mapC.getBoundingClientRect();
-  const u = ((e.clientX - r.left) * dpr - X.ox) / (X.iw * X.s), v = ((e.clientY - r.top) * dpr - X.oy) / (X.ih * X.s);
-  const nz = clamp(mapView.z * (e.deltaY < 0 ? 1.2 : 1 / 1.2), 1, LV.on ? 600 : 6);   // offline: the built-in map has ~3.7 km relief
-  mapView.cx = u - (u - mapView.cx) * mapView.z / nz; mapView.cy = v - (v - mapView.cy) * mapView.z / nz; mapView.z = nz; drawMap();
+  const px = e.deltaMode === 1 ? 33 : e.deltaMode === 2 ? 400 : 1;
+  const dz = clamp(-e.deltaY * px * (e.ctrlKey ? 0.012 : 0.003), -1, 1);
+  const p = relXY(e); mapZoomTo(mapView.z + dz, p[0], p[1]);
 }, { passive: false });
+$('mzin').onclick = () => mapZoomBy(1);
+$('mzout').onclick = () => mapZoomBy(-1);
+$('mme').onclick = () => { const m = worldToM(wxOf(focus().x), wyOf(focus().z)); mapCenter(m[0], m[1], Math.max(mapView.z, 10)); };
+// map styles
+function setMapStyle(st) {
+  SET.mapStyle = st; store.set('settings', SET);
+  for (const b of $('mstyles').querySelectorAll('[data-st]')) b.classList.toggle('on', b.dataset.st === st);
+  $('mlabels').classList.toggle('hide', !MAP_STYLES[st].labels);
+  if (mapView.z > mapMaxZ()) mapView.z = mapMaxZ();
+  mapRedraw();
+}
+$('mstyles').innerHTML = Object.entries(MAP_STYLES).filter(([, S]) => !S.overlay).map(([k, S]) => `<button class="mst" data-st="${k}">${S.name}</button>`).join('') + '<button class="mst" id="mlabels">Labels</button>';
+$('mstyles').onclick = (e) => {
+  const b = e.target.closest('button'); if (!b) return;
+  if (b.id === 'mlabels') { SET.mapLabels = SET.mapLabels ? 0 : 1; store.set('settings', SET); b.classList.toggle('on', !!SET.mapLabels); mapRedraw(); return; }
+  setMapStyle(b.dataset.st);
+};
+$('mlabels').classList.toggle('on', !!SET.mapLabels);
+setMapStyle(SET.mapStyle);
+/* coordinates box: "36.998, -110.098", "36°59'53"N 110°5'54"W", "N36 59.9 W110 5.9", "-110.1 37"
+   (a longitude first is spotted by its range), or a town name from the built-in places. */
+function parseCoords(str) {
+  const s = str.trim().toUpperCase().replace(/[°º˚]/g, ' ').replace(/[′’']/g, ' ').replace(/[″"]/g, ' ');
+  let parts;
+  if (s.includes(',')) parts = s.split(',');
+  else if (/[NSEW]/.test(s)) parts = s.match(/[NSEW]?\s*[-+]?\d[\d.\s]*[NSEW]?/g);
+  else { const n = s.match(/[-+]?\d+(\.\d+)?/g) || []; const h = n.length / 2; parts = n.length % 2 === 0 && n.length >= 2 ? [n.slice(0, h).join(' '), n.slice(h).join(' ')] : null; }
+  if (!parts || parts.length !== 2) return null;
+  const one = (t) => {
+    const hemi = (t.match(/[NSEW]/) || [''])[0], n = (t.match(/[-+]?\d+(\.\d+)?/g) || []).map(Number);
+    if (!n.length || n.length > 3) return null;
+    let v = Math.abs(n[0]) + (n[1] || 0) / 60 + (n[2] || 0) / 3600;
+    if (n[0] < 0 || /^\s*-/.test(t) || hemi === 'S' || hemi === 'W') v = -v;
+    return { v, hemi };
+  };
+  const a = one(parts[0]), b = one(parts[1]);
+  if (!a || !b) return null;
+  let lat = a.v, lon = b.v;
+  if (a.hemi === 'E' || a.hemi === 'W' || b.hemi === 'N' || b.hemi === 'S') [lat, lon] = [b.v, a.v];
+  else if (!a.hemi && !b.hemi && Math.abs(lat) > 90) [lat, lon] = [lon, lat];
+  else if (!a.hemi && !b.hemi && lat < -60 && lon > 15 && lon < 55) [lat, lon] = [lon, lat];   // "-110, 37"
+  if (lon > 60 && lon < 130 && !(a.hemi === 'E' || b.hemi === 'E')) lon = -lon;                 // US longitudes typed without the minus
+  return Math.abs(lat) <= 90 && Math.abs(lon) <= 180 ? [lon, lat] : null;
+}
+function gotoCoords() {
+  const raw = $('mcoord').value; if (!raw.trim()) return;
+  let ll = parseCoords(raw), label = null;
+  if (!ll) {   // a town?
+    const q = raw.trim().toLowerCase().split(',')[0];
+    const hit = C.places.filter(p => p.name.toLowerCase().startsWith(q)).sort((a, b) => (a.name.toLowerCase() === q ? -1e12 : 0) - (b.name.toLowerCase() === q ? -1e12 : 0) + b.pop - a.pop)[0];
+    if (hit) { C.inv(hit.x, hit.y, LLB); ll = [LLB[0], LLB[1]]; label = hit.name + (hit.state ? ', ' + hit.state : ''); }
+  }
+  if (!ll) { toast('Could not read that. Try 36.998, -110.098 or a town name', 'warn', 3500); return; }
+  const [lon, lat] = ll;
+  if (lon < GRID.lon0 || lon > GRID.lon1 || lat < GRID.lat0 || lat > GRID.lat1) { toast(`${lat.toFixed(4)}, ${lon.toFixed(4)} is outside the map (the lower 48)`, 'warn', 3500); return; }
+  setWaypointLL(lon, lat); mapCenter(mercX(lon), mercY(lat), Math.max(mapView.z, 11));
+  $('mcoord').blur();
+  toast('Waypoint set: ' + (label || `${lat.toFixed(5)}, ${lon.toFixed(5)}`), '', 2200);
+}
+$('mgo').addEventListener('submit', (e) => { e.preventDefault(); gotoCoords(); });
+new ResizeObserver(() => { if (!$('map').classList.contains('hide')) mapRedraw(); }).observe(mapC);
 function openMap(open) {
   if (open) unlockPointer();
   if (open) {
     G.state = 'map'; $('map').classList.remove('hide');
-    const [u, v] = worldToN(wxOf(focus().x), wyOf(focus().z)); mapView.cx = u; mapView.cy = v; mapView.z = Math.max(mapView.z, 3);
-    drawMap();
-  } else { G.state = 'drive'; $('map').classList.add('hide'); }
+    const m = worldToM(wxOf(focus().x), wyOf(focus().z)); mapView.mx = m[0]; mapView.my = m[1]; mapView.z = clamp(Math.max(mapView.z, 9), MAP_MINZ, mapMaxZ());
+    mapMoved();
+  } else { G.state = 'drive'; $('map').classList.add('hide'); if (document.activeElement && $('map').contains(document.activeElement)) document.activeElement.blur(); }
 }
 $('mclose').onclick = () => openMap(false);
-$('mclear').onclick = () => { G.waypoint = null; drawMap(); };
+$('mclear').onclick = () => { G.waypoint = null; mapRedraw(); };
 $('mdrop').onclick = () => { if (!G.waypoint) { toast('Set a waypoint first'); return; } openMap(false); startAt(G.waypoint[0], G.waypoint[1], false, undefined, undefined, true); };
 $('mdropx').onclick = () => { if (!G.waypoint) { toast('Set a waypoint first'); return; } openMap(false); startAt(G.waypoint[0], G.waypoint[1], false, undefined, undefined, false, true); };
 
@@ -2576,7 +2793,7 @@ async function startAt(wx, wy, keepState, yawOverride, hOverride, exact, offroad
   carRoadsPos = { x: 1e12, y: 1e12 };
   region = C.regionAt(rp.x, rp.y);
   G.lastState = region.state; if (region.state && !region.state.includes(',')) G.states.add(region.state);
-  G.weather.kind = pickWeather(region);
+  if (!G.weather.lock) G.weather.kind = pickWeather(region);
   const W = WEATHERS[G.weather.kind]; Object.assign(G.weather, { fog: W.fog, dust: W.dust, cloud: W.cloud, rain: W.rain, mood: W.mood });
   loadingWorld = true; G.state = 'loading';
   $('ltext').textContent = 'Building the world around you…';
@@ -2603,12 +2820,12 @@ function buildTitle(save) {
 }
 function newGame() {
   Object.assign(G, { fuel: 55, water: 85, cond: 100, inv: { cans: 1, bottles: 2, scrap: 2, tapes: 0 }, time: 7.4, day: 1, odo: 0, states: new Set(), trail: [], waypoint: null, raiderT: 90 });
-  looted = new Set();
+  looted = new Set(); truck.parked = false;
 }
 function restore(s) {
   Object.assign(G, { fuel: s.fuel, water: s.water, cond: s.cond, inv: s.inv, time: s.time, day: s.day, odo: s.odo, states: new Set(s.states || []), waypoint: s.wp || null });
   if (!G.inv.tapes) G.inv.tapes = 0;
-  audio.station = s.station || 0;
+  audio.station = s.station || 0; truck.parked = !!s.parked;
   startAt(s.wx, s.wy, true, s.yaw, s.h);
 }
 $('title').addEventListener('click', (e) => {
@@ -2657,6 +2874,86 @@ $('resume').onclick = () => setPause(false);
 $('toTitle').onclick = () => { saveGame(); setPause(false); G.state = 'title'; $('hud').classList.add('off'); $('title').classList.remove('hide'); $('loading').classList.add('hide'); $('pin').classList.add('hide'); buildTitle(store.get('save', null)); };
 $('skip').onclick = () => { G.time = 6.6; G.day++; G.water = Math.max(0, G.water - 25); setPause(false); toast('You sleep in the cab. Dawn.', '', 3500); };
 
+/* ---------------- quick menu (G) ----------------
+   Time, weather, god mode, spawning the truck and a few dev tools. The game keeps running behind it,
+   so changes show at once. Picking a weather locks it until "Auto"; god mode is remembered. */
+const QM = { open: false, infoT: 0 };
+let fps = 60;
+function qmOpen(o) {
+  QM.open = o; $('qm').classList.toggle('hide', !o);
+  if (o) { unlockPointer(); $('qmSpd').value = String(SET.time); $('qmGod').checked = G.god; QM.infoT = 0; qmRefresh(); }
+  else if (document.activeElement && $('qm').contains(document.activeElement)) document.activeElement.blur();
+}
+const fmtTime = (t) => { const hh = Math.floor(t) % 24, mm = Math.floor((t - Math.floor(t)) * 60); return `${(hh + 11) % 12 + 1}:${String(mm).padStart(2, '0')} ${hh < 12 ? 'am' : 'pm'}`; };
+function qmRefresh() {
+  if (document.activeElement !== $('qmT')) $('qmT').value = G.time;
+  $('qmTime').textContent = fmtTime(G.time);
+  for (const b of $('qmW').children) b.classList.toggle('on', b.dataset.w === 'auto' ? !G.weather.lock : G.weather.lock && b.dataset.w === G.weather.kind);
+  if ((QM.infoT -= 1 / Math.max(fps, 1)) > 0) return; QM.infoT = 0.25;
+  const P = focus(), wx = wxOf(P.x), wy = wyOf(P.z); C.inv(wx, wy, LLB);
+  const ft = SET.units === 'mph';
+  $('qmInfo').textContent =
+    `${LLB[1].toFixed(5)}, ${LLB[0].toFixed(5)}\n` +
+    `elev ${Math.round(P.y * (ft ? 3.281 : 1))} ${ft ? 'ft' : 'm'} · ${region.biome || '—'}\n` +
+    `${Math.round(fps)} fps · ${Math.round(DR.scale * 100)}% res · ${NODES.size} nodes\n` +
+    `map tiles pending ${LV.on ? LV.pend.size : '—'} · weather ${G.weather.kind}`;
+}
+$('qmW').innerHTML = ['auto', ...Object.keys(WEATHERS)].map(k => `<button class="qb" data-w="${k}">${k}</button>`).join('');
+$('qmW').onclick = (e) => {
+  const b = e.target.closest('button'); if (!b) return;
+  const W = G.weather;
+  if (b.dataset.w === 'auto') { W.lock = false; W.t = 0.5 + Math.random(); toast('Weather: natural', '', 1400); return; }
+  W.lock = true; W.kind = b.dataset.w;
+  const T = WEATHERS[W.kind]; Object.assign(W, { fog: T.fog, dust: T.dust, cloud: T.cloud, rain: T.rain, mood: T.mood });
+};
+$('qmT').addEventListener('input', () => { G.time = +$('qmT').value % 24; });
+$('qmT').addEventListener('change', () => $('qmT').blur());   // give the keys back to driving
+for (const b of document.querySelectorAll('#qm [data-t]')) b.onclick = () => { G.time = +b.dataset.t; };
+$('qmSpd').addEventListener('change', () => { SET.time = +$('qmSpd').value; store.set('settings', SET); $('qmSpd').blur(); });
+$('qmGod').addEventListener('change', () => {
+  G.god = $('qmGod').checked; store.set('god', G.god); $('qmGod').blur();
+  if (G.god && G.cond > 0) truck.engineOn = true;
+  toast(G.god ? 'God mode on: no damage, no fuel use' : 'God mode off', '', 1800);
+});
+function spawnTruckAt(x, z, h, yaw) {   // scene x/z, ground or road height
+  truck.place(x, h + 1.3, z, yaw); truck.boost = false; camInit = false;
+}
+$('qmBy').onclick = () => {
+  if (FOOT.on) {   // in front of the player, facing where they look
+    const yaw = FOOT.yaw, fx = Math.cos(yaw), fz = -Math.sin(yaw);
+    const x = FOOT.pos.x + fx * 7, z = FOOT.pos.z + fz * 7;
+    spawnTruckAt(x, z, ground(x, z, FOOT.fly ? undefined : FOOT.pos.y + 1).h, yaw);
+    toast('Truck brought to you', '', 1400);
+  } else {         // already in it: set it down upright where it is
+    truck.axes(); const yaw = Math.atan2(-truck.fwd.z, truck.fwd.x);
+    spawnTruckAt(truck.pos.x, truck.pos.z, ground(truck.pos.x, truck.pos.z, truck.pos.y).h, yaw);
+    toast('Truck reset here', '', 1400);
+  }
+};
+$('qmRoad').onclick = () => {
+  const P = focus(), wx = wxOf(P.x), wy = wyOf(P.z);
+  let rp = LV.on ? nearestRoadPoint(wx, wy, false, 4000, true) : null;   // any real road, tracks included
+  if (!rp) rp = nearestRoadPoint(wx, wy, true);
+  if (!rp) { toast('No road found nearby'); return; }
+  const d = Math.hypot(rp.x - wx, rp.y - wy);
+  if (d > 1500 && !FOOT.on) { qmOpen(false); startAt(rp.x, rp.y, true, rp.yaw, rp.h); return; }   // far: load the world there first
+  const p = toScene(rp.x, rp.y, new THREE.Vector3());
+  spawnTruckAt(p.x, p.z, rp.h, rp.yaw);
+  const ft = SET.units === 'mph', near = d < 1000 ? Math.round(d * (ft ? 3.281 : 1)) + (ft ? ' ft' : ' m') : fmtDist(d);
+  toast(FOOT.on ? `Truck on the nearest road, ${near} away` : 'On the nearest road', '', 1800);
+};
+$('qmRefill').onclick = () => { G.fuel = G.tank; G.water = 100; G.cond = 100; G.inv.cans = Math.max(G.inv.cans, 3); G.inv.bottles = Math.max(G.inv.bottles, 4); G.inv.scrap = Math.max(G.inv.scrap, 4); truck.engineOn = true; toast('Topped up', '', 1200); };
+$('qmFly').onclick = () => toggleFly();
+$('qmRaid').onclick = () => { if (FOOT.on) toast('Get in the truck first'); else if (!spawnRaider()) toast('Raiders need a road under the truck'); };
+$('qmClear').onclick = () => { for (let i = vehicles.length - 1; i >= 0; i--) if (vehicles[i].ai) { scene.remove(vehicles[i].mesh.group); vehicles.splice(i, 1); } toast('Raiders cleared', '', 1200); };
+$('qmHud').onclick = () => $('hud').classList.toggle('off');
+$('qmCopy').onclick = () => {
+  const P = focus(); C.inv(wxOf(P.x), wyOf(P.z), LLB);
+  const t = `${LLB[1].toFixed(5)}, ${LLB[0].toFixed(5)}`;
+  try { navigator.clipboard.writeText(t).then(() => toast('Copied ' + t, '', 1600), () => toast(t, '', 4000)); } catch (e) { toast(t, '', 4000); }
+};
+for (const b of document.querySelectorAll('#qm button')) b.addEventListener('click', () => b.blur());
+
 /* ---------------- main loop ---------------- */
 let last = performance.now(), acc = 0, saveT = 10, frameN = 0;
 const FIXED = 1 / 120;
@@ -2699,6 +2996,10 @@ function frame(now) {
   U.uTime.value += dt;
   if (pressed.has('Escape') && (G.state === 'drive' || G.paused)) setPause(!G.paused);
   if (pressed.has('KeyM') && (G.state === 'drive' || G.state === 'map') && !G.paused) openMap(G.state === 'drive');
+  if (G.state === 'map') { if (pressed.has('Equal') || pressed.has('NumpadAdd')) mapZoomBy(1); if (pressed.has('Minus') || pressed.has('NumpadSubtract')) mapZoomBy(-1); }
+  fps = lerp(fps, 1 / Math.max(raw, 1e-3), 0.05);
+  if (pressed.has('KeyG') && G.state === 'drive' && !G.paused) qmOpen(!QM.open);
+  if (QM.open) { if (G.state !== 'drive' || G.paused) qmOpen(false); else qmRefresh(); }
   if (G.state === 'title') { pressed.clear(); return; }
   lodUpdate();
   if (frameN % 4 === 0) updateVegLod();
@@ -2711,7 +3012,7 @@ function frame(now) {
     if (pressed.has('KeyX')) toggleFoot();
     if (pressed.has('KeyZ')) toggleFly();
     if (pressed.has('KeyP')) $('hud').classList.toggle('off');
-    if (pressed.has('KeyH')) audio.thump(3);
+    if (pressed.has('KeyH')) toggleParkBrake();
     if (pressed.has('KeyN')) {
       if (!audio.radioOn) { audio.radioOn = true; audio.nextChord = 0; }
       else if (audio.station < G.inv.tapes) { audio.station++; audio.nextChord = 0; }
@@ -2730,6 +3031,7 @@ function frame(now) {
       if (!truckLive) truck.v.set(0, 0, 0), truck.w.set(0, 0, 0);
     } else {
       truck.ctl = readControls(dt);
+      if (truck.parked && (truck.ctl.thr > 0.3 || (truck.ctl.brk > 0.3 && truck.speed < 0.5 && truck.gear === 0))) setParkBrake(false, 'Handbrake released');
       if (!truck.engineOn) truck.ctl.thr = 0;
       refreshCarRoads(wx, wy);
     }
@@ -2823,7 +3125,7 @@ function frame(now) {
     if (G.state === 'drive') updateHUD(dt);
   }
   sky.position.copy(camera.position);
-  if (G.state !== 'loading') { updateSkyCube(false); renderFrame(); }
+  if (G.state !== 'loading' && G.state !== 'map') { updateSkyCube(false); renderFrame(); }   // the map is opaque: no 3D behind it
 }
 
 /* ---------------- boot ---------------- */
@@ -2858,7 +3160,7 @@ function frame(now) {
     }
     $('loading').classList.add('hide');
     buildTitle(store.get('save', null));
-    window.__dl = { openMap, mapView, drawMap, MT, raid: () => spawnRaider(), frameSim: (secs) => { for (let i = 0; i < secs * 30; i++) { updateRaiders(1 / 30); for (let k = 0; k < 4; k++) { for (const v of vehicles) v.step(FIXED); for (const v of vehicles) if (v.ai) { collideObstacles(v); collideCars(truck, v); } } } return vehicles.map(v => v.ai ? [+v.pos.distanceTo(truck.pos).toFixed(1), +v.speed.toFixed(1), v.hp, !!v.dead] : 'truck'); }, snap: () => { camInit = false; for (let i = 0; i < 90; i++) updateCamera(1 / 30, truck); lodDirty = true; lodUpdate(); }, sim: (secs, ctl) => { const out = []; const n = Math.round(secs / FIXED); for (let i = 0; i < n; i++) { const wx = wxOf(truck.pos.x), wy = wyOf(truck.pos.z); refreshCarRoads(wx, wy); if (i % 60 === 0) { truck.surfCache = C.surfaceAt(wx, wy, truck.pos.y); lodUpdate(); } truck.ctl = Object.assign({ thr: 0, brk: 0, steer: 0, hb: 0 }, typeof ctl === 'function' ? ctl(i * FIXED, truck) : ctl); truck.step(FIXED); collideObstacles(truck); if (Math.abs(truck.pos.x) > 2500 || Math.abs(truck.pos.z) > 2500) rebase(Math.round(wxOf(truck.pos.x) / 1000) * 1000, Math.round(wyOf(truck.pos.z) / 1000) * 1000); if (i % 120 === 0) out.push([+(i * FIXED).toFixed(1), +truck.speed.toFixed(1), truck.gear, Math.round(truck.rpm), +truck.up.y.toFixed(2), GQ.road ? 1 : 0, +(truck.pos.y - ground(truck.pos.x, truck.pos.z).h).toFixed(2)]); } return out; }, G, truck, C, NODES, scene, renderer, camera, startAt, STARTS, U, vehicles, setCam: (m) => { camMode = m; }, setView: (yaw, pitch, dist) => { camYaw = yaw; camPitch = pitch; if (dist) camDist = dist; lookIdle = -1e9; }, truckModel, cabView, PAINTS, ground, wxOf, wyOf, region: () => region, sunVector, FOOT, updateFoot, toggleFoot, toggleFly, keys, pressed, findInteraction, OBST, WEATHERS, skyNow: () => { updateAtmosphere(0); updateSkyCube(true); updateEnv(true); }, postMat, frameRender: () => { updateSkyCube(false); renderFrame(); } };
+    window.__dl = { openMap, mapView, drawMap, MT, mapCenter, setMapStyle, parseCoords, raid: () => spawnRaider(), frameSim: (secs) => { for (let i = 0; i < secs * 30; i++) { updateRaiders(1 / 30); for (let k = 0; k < 4; k++) { for (const v of vehicles) v.step(FIXED); for (const v of vehicles) if (v.ai) { collideObstacles(v); collideCars(truck, v); } } } return vehicles.map(v => v.ai ? [+v.pos.distanceTo(truck.pos).toFixed(1), +v.speed.toFixed(1), v.hp, !!v.dead] : 'truck'); }, snap: () => { camInit = false; for (let i = 0; i < 90; i++) updateCamera(1 / 30, truck); lodDirty = true; lodUpdate(); }, sim: (secs, ctl) => { const out = []; const n = Math.round(secs / FIXED); for (let i = 0; i < n; i++) { const wx = wxOf(truck.pos.x), wy = wyOf(truck.pos.z); refreshCarRoads(wx, wy); if (i % 60 === 0) { truck.surfCache = C.surfaceAt(wx, wy, truck.pos.y); lodUpdate(); } truck.ctl = Object.assign({ thr: 0, brk: 0, steer: 0, hb: 0 }, typeof ctl === 'function' ? ctl(i * FIXED, truck) : ctl); truck.step(FIXED); collideObstacles(truck); if (Math.abs(truck.pos.x) > 2500 || Math.abs(truck.pos.z) > 2500) rebase(Math.round(wxOf(truck.pos.x) / 1000) * 1000, Math.round(wyOf(truck.pos.z) / 1000) * 1000); if (i % 120 === 0) out.push([+(i * FIXED).toFixed(1), +truck.speed.toFixed(1), truck.gear, Math.round(truck.rpm), +truck.up.y.toFixed(2), GQ.road ? 1 : 0, +(truck.pos.y - ground(truck.pos.x, truck.pos.z).h).toFixed(2)]); } return out; }, G, truck, C, NODES, scene, renderer, camera, startAt, STARTS, U, vehicles, setCam: (m) => { camMode = m; }, setView: (yaw, pitch, dist) => { camYaw = yaw; camPitch = pitch; if (dist) camDist = dist; lookIdle = -1e9; }, truckModel, cabView, PAINTS, ground, wxOf, wyOf, region: () => region, sunVector, FOOT, updateFoot, toggleFoot, toggleFly, keys, pressed, findInteraction, OBST, WEATHERS, skyNow: () => { updateAtmosphere(0); updateSkyCube(true); updateEnv(true); }, postMat, frameRender: () => { updateSkyCube(false); renderFrame(); } };
     requestAnimationFrame(frame);
   } catch (e) {
     console.error(e);

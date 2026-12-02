@@ -2,7 +2,7 @@
 """Drive headless Chrome over the DevTools protocol with only the Python standard
 library (no Node / puppeteer needed). Serve the game first:
 
-    python3 -m http.server 8765            # from the game folder
+    python3 tools/serve.py                 # or: python3 -m http.server 8765
 
 Then, for example:
 

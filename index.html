@@ -42,6 +42,7 @@ button{font:inherit;color:inherit;cursor:pointer}
 .spdu{display:flex;flex-direction:column;gap:6px;padding-bottom:4px}
 #unit{font-size:13px;color:var(--dim)}
 #gear{font-size:22px;font-weight:800;color:var(--amber)}
+#park{display:inline-block;align-self:flex-start;font-size:11px;font-weight:800;letter-spacing:.12em;color:#fff;background:var(--red);border-radius:3px;padding:1px 5px;margin-left:6px}
 #pow{display:inline-block;align-self:flex-start;width:auto;font-size:11px;font-weight:800;letter-spacing:.12em;color:#1a1208;background:var(--amber);border-radius:3px;padding:1px 5px;margin-left:6px;vertical-align:middle}
 #rpm{width:150px;height:4px;background:rgba(255,255,255,.15);border-radius:2px;overflow:hidden;margin-top:2px}
 #rpm>i{display:block;height:100%;width:30%;background:var(--bone)}
@@ -98,6 +99,24 @@ h1 small{display:block;font-size:15px;font-style:normal;font-weight:400;color:va
 .btn:hover{background:rgba(29,94,67,.5)}
 .btn.pri{background:var(--green);border-color:#cfe0d6}
 #mapinfo{position:absolute;left:20px;bottom:18px;background:var(--panel);padding:10px 14px;border-radius:6px;font-size:14px;max-width:min(520px,90vw)}
+#map canvas{touch-action:none}
+#mgo{display:flex;gap:6px;flex:0 1 330px}
+#mcoord{flex:1;font:inherit;font-size:14px;background:rgba(14,16,18,.85);color:var(--bone);border:1px solid rgba(239,230,214,.3);border-radius:6px;padding:8px 10px;min-height:40px}
+#mcoord::placeholder{color:#8d8577}
+.mapctl{position:absolute;right:20px;bottom:44px;display:flex;align-items:flex-end;gap:10px}
+.mstyles{display:flex;background:var(--panel);border:1px solid rgba(239,230,214,.18);border-radius:8px;padding:3px;gap:2px;flex-wrap:wrap;justify-content:flex-end}
+.mst{background:none;border:0;border-radius:6px;padding:7px 11px;min-height:36px;font-size:14px;color:var(--dim)}
+.mst:hover{color:var(--bone);background:rgba(255,255,255,.06)}
+.mst.on{background:var(--green);color:var(--bone)}
+#mlabels{border-left:1px solid rgba(239,230,214,.18);border-radius:0 6px 6px 0;margin-left:3px}
+#mlabels.on{background:rgba(232,163,58,.25);color:var(--bone)}
+.mzoom{display:flex;flex-direction:column;gap:4px}
+.mzoom .btn{width:42px;height:42px;padding:0;font-size:22px;line-height:1;background:var(--panel)}
+.mapfoot{position:absolute;right:20px;bottom:10px;display:flex;gap:14px;font-size:11px;color:var(--dim);text-shadow:0 1px 2px #000;pointer-events:none}
+#mcur{font-variant-numeric:tabular-nums}
+@media(max-width:1560px){#maphint{display:none}}
+#mapinfo{bottom:44px}
+@media(max-width:820px){.mapctl{flex-direction:column;align-items:flex-end}#mapinfo{bottom:auto;top:120px;left:12px;right:12px}.mapfoot{left:12px;right:12px;flex-wrap:wrap}}
 /* pause */
 #pause{background:rgba(8,9,10,.72);backdrop-filter:blur(6px);z-index:30;justify-content:center;align-items:center}
 .card{width:min(760px,94vw);max-height:90vh;overflow:auto;background:#141618;border:1px solid rgba(239,230,214,.15);border-radius:12px;padding:28px;display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:28px}
@@ -111,6 +130,30 @@ h1 small{display:block;font-size:15px;font-style:normal;font-weight:400;color:va
 .stats b{color:var(--bone)}
 @media(max-width:640px){.card{grid-template-columns:1fr}.br{width:180px}#spd{font-size:46px}.tpanel{padding:20px}}
 :focus-visible{outline:2px solid var(--amber);outline-offset:2px}
+/* quick menu (G): dev and sandbox tools; the game keeps running behind it */
+#qm{position:fixed;top:64px;right:16px;width:min(310px,calc(100vw - 32px));max-height:calc(100vh - 84px);overflow:auto;z-index:25;background:rgba(20,22,24,.94);border:1px solid rgba(239,230,214,.15);border-radius:10px;padding:16px;display:flex;flex-direction:column;gap:14px;font-size:14px;box-shadow:0 8px 30px rgba(0,0,0,.45)}
+#qm header{display:flex;align-items:center;justify-content:space-between;gap:8px}
+#qm h2{margin:0;font-size:20px;font-weight:800;font-style:italic}
+#qm h3{margin:0 0 8px;font-size:12px;font-weight:600;color:var(--dim);letter-spacing:.06em;text-transform:uppercase}
+#qm section{display:flex;flex-direction:column;gap:8px}
+.qgrid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:6px}
+.qgrid.two{grid-template-columns:repeat(2,minmax(0,1fr))}
+.qb{background:rgba(255,255,255,.06);border:1px solid rgba(239,230,214,.2);border-radius:6px;padding:6px 4px;min-height:34px;font-size:13px}
+#qmW .qb{text-transform:capitalize}
+.qb:hover{background:rgba(29,94,67,.45)}
+.qb.on{background:var(--green);border-color:#cfe0d6}
+.qrow{display:flex;align-items:center;gap:10px}
+.qrow input[type=range]{flex:1;accent-color:var(--amber)}
+.qrow select{flex:1;font:inherit;font-size:14px;background:#0e1011;color:var(--bone);border:1px solid rgba(239,230,214,.25);border-radius:6px;padding:5px 8px;min-height:34px}
+#qmTime{min-width:68px;text-align:right;font-weight:600;font-variant-numeric:tabular-nums}
+.qsw{display:flex;align-items:center;justify-content:space-between;gap:10px;cursor:pointer}
+.qsw input{appearance:none;width:42px;height:24px;border-radius:12px;background:rgba(255,255,255,.15);position:relative;cursor:pointer;flex:none;margin:0;transition:background .15s}
+.qsw input::after{content:"";position:absolute;top:3px;left:3px;width:18px;height:18px;border-radius:50%;background:var(--bone);transition:left .15s}
+.qsw input:checked{background:var(--amber)}
+.qsw input:checked::after{left:21px}
+.qsw small{display:block;color:var(--dim);font-size:12px}
+#qmInfo{font:12px/1.6 ui-monospace,Menlo,monospace;color:var(--dim);white-space:pre;overflow-x:auto}
+#god{position:absolute;top:72px;right:22px;font-size:11px;font-weight:800;letter-spacing:.12em;color:#1a1208;background:var(--amber);border-radius:3px;padding:1px 6px}
 </style>
 </head>
 <body>
@@ -120,6 +163,7 @@ h1 small{display:block;font-size:15px;font-style:normal;font-weight:400;color:va
 <div id="hud" class="off">
   <div id="odo"></div>
   <div id="clock"></div>
+  <div id="god" class="hide">GOD MODE</div>
   <div class="tc">
     <canvas id="compass" width="920" height="68"></canvas>
     <div class="where"><span id="shield" class="shield sh3">OFF ROAD</span><span><span id="place">—</span> <span id="elev"></span></span></div>
@@ -129,7 +173,7 @@ h1 small{display:block;font-size:15px;font-style:normal;font-weight:400;color:va
   <div id="prompt" class="hide"><kbd>E</kbd><span id="ptext"></span><i id="prog"></i></div>
   <div class="bl">
     <div id="spd">0</div>
-    <div class="spdu"><span id="gear">N</span><span id="unit">mph</span><span id="pow" class="hide">POWER</span><div id="rpm"><i></i></div></div>
+    <div class="spdu"><span id="gear">N</span><span id="unit">mph</span><span id="pow" class="hide">POWER</span><span id="park" class="hide">BRAKE</span><div id="rpm"><i></i></div></div>
   </div>
   <div class="br">
     <div class="meter" id="mfuel"><b>Fuel</b><div class="bar"><i></i></div><span></span></div>
@@ -154,9 +198,40 @@ h1 small{display:block;font-size:15px;font-style:normal;font-weight:400;color:va
 
 <div id="map" class="screen hide">
   <canvas id="mapc"></canvas>
-  <div class="mapbar"><h2>Road atlas</h2><span class="hint" id="maphint">Drag to pan, scroll to zoom. Click to set a waypoint.</span><span class="sp"></span>
+  <div class="mapbar"><h2>Road atlas</h2>
+    <form id="mgo" autocomplete="off"><input id="mcoord" type="text" spellcheck="false" placeholder="Lat, lon or town (36.998, -110.098)" aria-label="Coordinates or town"><button class="btn" type="submit">Go</button></form>
+    <span class="hint" id="maphint">Drag to pan, scroll or pinch to zoom, click to set a waypoint.</span><span class="sp"></span>
     <button class="btn" id="mclear">Clear waypoint</button><button class="btn" id="mdrop" title="Teleport to the road nearest the waypoint">Drop at nearest road</button><button class="btn" id="mdropx" title="Teleport to the exact waypoint, for off-road exploring">Drop exactly here</button><button class="btn pri" id="mclose">Back to the road <kbd>M</kbd></button></div>
   <div id="mapinfo"></div>
+  <div class="mapctl">
+    <div id="mstyles" class="mstyles" role="group" aria-label="Map style"></div>
+    <div class="mzoom"><button class="btn" id="mzin" aria-label="Zoom in" title="Zoom in (+)">+</button><button class="btn" id="mzout" aria-label="Zoom out" title="Zoom out (−)">−</button><button class="btn" id="mme" aria-label="Centre on me" title="Centre on me">◎</button></div>
+  </div>
+  <div class="mapfoot"><span id="mcur"></span><span id="mattr"></span></div>
+</div>
+
+<div id="qm" class="hide" role="dialog" aria-label="Quick menu">
+  <header><h2>Quick menu</h2><kbd>G</kbd></header>
+  <section>
+    <h3>Time</h3>
+    <div class="qrow"><input id="qmT" type="range" min="0" max="24" step="0.05" aria-label="Time of day"><span id="qmTime"></span></div>
+    <div class="qgrid"><button class="qb" data-t="6.2">Dawn</button><button class="qb" data-t="12">Noon</button><button class="qb" data-t="18.4">Sunset</button><button class="qb" data-t="23">Night</button></div>
+    <div class="qrow"><span>Speed</span><select id="qmSpd"><option value="0">Frozen</option><option value="1">Real time</option><option value="30">1 day = 48 min</option><option value="120">1 day = 12 min</option><option value="600">1 day = 2.4 min</option></select></div>
+  </section>
+  <section>
+    <h3>Weather</h3>
+    <div class="qgrid" id="qmW"></div>
+  </section>
+  <section>
+    <h3>Vehicle</h3>
+    <label class="qsw"><span>God mode<small>No damage, no fuel use</small></span><input type="checkbox" id="qmGod"></label>
+    <div class="qgrid two"><button class="qb" id="qmBy">Spawn by me</button><button class="qb" id="qmRoad">Spawn on nearest road</button></div>
+  </section>
+  <section>
+    <h3>Tools</h3>
+    <div class="qgrid two"><button class="qb" id="qmRefill">Refill supplies</button><button class="qb" id="qmFly">Toggle fly</button><button class="qb" id="qmRaid">Spawn raider</button><button class="qb" id="qmClear">Clear raiders</button><button class="qb" id="qmHud">Toggle HUD</button><button class="qb" id="qmCopy">Copy position</button></div>
+    <div id="qmInfo"></div>
+  </section>
 </div>
 
 <div id="pause" class="screen hide">
@@ -168,7 +243,7 @@ h1 small{display:block;font-size:15px;font-style:normal;font-weight:400;color:va
       <label class="set">Speed units<select id="sUnits"><option value="mph">mph / feet</option><option value="kmh">km/h / metres</option></select></label>
       <label class="set">Graphics<select id="sQual"><option value="3">Very low</option><option value="0">Low</option><option value="1">Medium</option><option value="2">High</option></select></label>
       <label class="set">Resolution<select id="sRes"><option value="1">Auto (lower it to keep the frame rate)</option><option value="0">Always full</option></select></label>
-      <label class="set">Time of day speed<select id="sTime"><option value="0">Frozen</option><option value="1">Real time</option><option value="30">1 day = 48 min</option><option value="120">1 day = 12 min</option></select></label>
+      <label class="set">Time of day speed<select id="sTime"><option value="0">Frozen</option><option value="1">Real time</option><option value="30">1 day = 48 min</option><option value="120">1 day = 12 min</option><option value="600">1 day = 2.4 min</option></select></label>
       <label class="set">Truck paint<select id="sPaint"></select></label>
       <label class="set">Drift assist<select id="sAssist"><option value="1">On</option><option value="0">Off</option></select></label>
       <label class="set">Hit trees and rocks<select id="sVegCol"><option value="1">On</option><option value="0">Off (drive through them)</option></select></label>
@@ -182,20 +257,22 @@ h1 small{display:block;font-size:15px;font-style:normal;font-weight:400;color:va
       <div class="keys">
         <kbd>W A S D</kbd><span>Drive, steer, brake and reverse (arrows work too)</span>
         <kbd>Space</kbd><span>Handbrake, for drifts</span>
+        <kbd>H</kbd><span>Parking brake on / off (holds the truck on slopes when you get out; throttle releases it)</span>
         <kbd>Q</kbd><span>Power mode: much more torque, for straights and steep climbs</span>
         <kbd>X</kbd><span>Get out and explore on foot (Shift runs, Space jumps, E searches); X again by the truck to get in</span>
         <kbd>Z</kbd><span>Fly (noclip): mouse wheel sets the speed, Space up, Ctrl down, Z again to land</span>
         <kbd>E</kbd><span>Hold to search wrecks, husks and pumps, or to collect water</span>
         <kbd>F</kbd><span>Pour a jerry can into the tank</span>
-        <kbd>G</kbd><span>Drink a bottle of water</span>
+        <kbd>B</kbd><span>Drink a bottle of water</span>
         <kbd>V</kbd><span>Patch the truck with scrap</span>
         <kbd>R</kbd><span>Put the truck back on its wheels</span>
         <kbd>C</kbd><span>Camera: chase, far, cab, hood, roadside</span>
         <kbd>I</kbd><span>Washer and wipers (they run by themselves in rain)</span>
         <kbd>L</kbd><span>Headlights</span>
         <kbd>N</kbd><span>Radio (tapes add stations)</span>
-        <kbd>M</kbd><span>Road atlas and waypoint</span>
+        <kbd>M</kbd><span>Road atlas: waypoints, coordinates, map styles (+ / − zoom)</span>
         <kbd>P</kbd><span>Hide the HUD for photos</span>
+        <kbd>G</kbd><span>Quick menu: time, weather, god mode, spawn the truck, dev tools</span>
         <kbd>Esc</kbd><span>Pause</span>
       </div>
       <p class="hint">A gamepad works: left stick steers, triggers drive and brake, A is the handbrake, B toggles power mode, right stick click gets out, left stick click flies. Drag the mouse to look around.</p>
