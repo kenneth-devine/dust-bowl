@@ -402,7 +402,7 @@ function postSetup() {
   POST.w = POST.h = 0;
 }
 function renderFrame() {
-  const cab = cabView();
+  const cab = cabView() || (FOOT.on && EXIT.t < 0.7);   // the cab pass also while the view glides out of the seat
   if (cab) camera.layers.disable(L_TRUCK); else camera.layers.enable(L_TRUCK);
   cabSun.visible = cab;
   renderer.info.reset();
@@ -1765,7 +1765,7 @@ const particles = (() => {
 /* ---------------- camera ---------------- */
 const camPos = new THREE.Vector3(), camLook = new THREE.Vector3();
 let camMode = 0, camYaw = 0, camPitch = 0, camDist = 7.5, lookIdle = 9, camInit = false;
-const ENTER = { t: 1, from: new THREE.Vector3(), q: new THREE.Quaternion() }, _q3 = new THREE.Quaternion(), _q4 = new THREE.Quaternion();
+const ENTER = { t: 1, from: new THREE.Vector3(), q: new THREE.Quaternion() }, EXIT = { t: 1, from: new THREE.Vector3(), q: new THREE.Quaternion() }, _q3 = new THREE.Quaternion(), _q4 = new THREE.Quaternion();
 const CAMS = [2, 3, 0], CAM_NAME = { 2: 'First person', 3: 'Hood camera', 0: 'Chase camera' };
 const _eul = new THREE.Euler(), _q2 = new THREE.Quaternion();
 function updateCamera(dt, v) {
@@ -1850,7 +1850,8 @@ function toggleFoot() {
     if (truck.speed > 4) { toast('Slow down to get out'); return; }
     truck.axes();
     FOOT.on = true; FOOT.fly = false;
-    FOOT.pos.copy(truck.pos).addScaledVector(truck.right, -2.1);   // driver's side
+    EXIT.from.copy(camera.position).sub(truck.pos).applyQuaternion(_q3.copy(truck.q).invert()); EXIT.q.copy(_q3).multiply(camera.quaternion); EXIT.t = 0;
+    FOOT.pos.copy(truck.pos).addScaledVector(truck.right, -1.7).addScaledVector(truck.fwd, -0.3);   // in the driver's doorway
     FOOT.pos.y = ground(FOOT.pos.x, FOOT.pos.z, truck.pos.y + 1).h;
     FOOT.v.set(0, 0, 0); FOOT.yaw = Math.atan2(-truck.fwd.z, truck.fwd.x); FOOT.pitch = 0;
     truckModel.setDoor('doorL', true); ENTER.t = 1;
@@ -2007,6 +2008,11 @@ function updateFootCamera(dt) {
   camera.position.copy(f.pos);
   camera.position.y += f.fly ? 0 : FOOT_EYE + Math.sin(f.bob * 2) * 0.04 * clamp(f.speed / FOOT_WALK, 0, 1.5);
   camera.rotation.set(f.pitch, f.yaw - Math.PI / 2, 0, 'YXZ');
+  if (EXIT.t < 1) {   // getting out: from the seat (kept in truck coordinates) to where you stand
+    EXIT.t = Math.min(1, EXIT.t + dt / 0.85); const k = EXIT.t * EXIT.t * (3 - 2 * EXIT.t);
+    _v5.copy(EXIT.from).applyQuaternion(truck.q).add(truck.pos); camera.position.lerpVectors(_v5, camera.position, k);
+    _q3.copy(truck.q).multiply(EXIT.q); camera.quaternion.slerpQuaternions(_q3, _q4.copy(camera.quaternion), k);
+  }
   camPos.copy(camera.position);
   // flashlight: from the right hand, aimed where you look
   camera.updateMatrixWorld();
@@ -2733,6 +2739,12 @@ function rayBoxW(wx, wy, h0, c, s, hx, hy, hz) {   // the same for a box in worl
 }
 // the truck in its own frame (x forward, y up, z right; the driver sits at -z): body box, door and tailgate areas
 const TRUCK_BOX = new THREE.Box3(new THREE.Vector3(-2.75, -0.8, -0.97), new THREE.Vector3(2.75, 1.45, 0.97));
+// the door and tailgate panels in their own (unswung) coordinates
+const PANEL_BOX = {
+  doorL: new THREE.Box3(new THREE.Vector3(-0.72, -0.36, -0.97), new THREE.Vector3(0.9, 1.0, -0.8)),
+  doorR: new THREE.Box3(new THREE.Vector3(-0.72, -0.36, 0.8), new THREE.Vector3(0.9, 1.0, 0.97)),
+  tailgate: new THREE.Box3(new THREE.Vector3(-2.62, -0.3, -0.9), new THREE.Vector3(-2.5, 0.42, 0.9))
+};
 function truckPart(p) {
   if (Math.abs(p.z) > 0.9 && p.x > -0.72 && p.x < 0.9 && p.y > -0.4 && p.y < 1.0) return p.z < 0 ? 'doorL' : 'doorR';
   if (p.x < -2.6 && p.y > -0.4 && p.y < 0.45) return 'tailgate';
@@ -2759,6 +2771,12 @@ function aimTarget() {
   if (atTruck(7)) {
     const ray = truckRay(), p = ray.intersectBox(TRUCK_BOX, _v1);
     if (p) hit(ray.origin.distanceTo(p), { kind: 'truck', part: truckPart(p) });
+    for (const [k, box] of Object.entries(PANEL_BOX)) {
+      if (truckModel.doorAmount(k) < 0.3) continue;
+      AIM.inv.copy(truckModel.modules[k].matrixWorld).invert();
+      const r2 = AIM.ray.set(AIM.o, AIM.d).applyMatrix4(AIM.inv), q = r2.intersectBox(box, _v2);
+      if (q) hit(r2.origin.distanceTo(q), { kind: 'truck', part: k });
+    }
   }
   return best;
 }
@@ -2769,7 +2787,7 @@ let waterProbe = null;
 function partAction(k, inside) {
   const open = truckModel.doorOpen(k);
   const info = !open || inside ? '' : k === 'tailgate' ? 'E: bed and racks' : k === 'doorL' ? 'E: cab storage · X: get in' : 'E: cab storage';
-  return { key: k + (open ? 'c' : 'o'), part: k, label: (open ? 'Close the ' : 'Open the ') + PART_NAME[k], info, need: 0.06, run: () => truckModel.setDoor(k, !open) };
+  return { key: k + (open ? 'c' : 'o'), part: k, label: (open ? 'Close the ' : 'Open the ') + PART_NAME[k], info, need: 0, run: () => truckModel.setDoor(k, !open) };
 }
 function cabInteraction() {   // in the driver's seat (first person): look at a door to open or close it; nothing else
   if (camMode !== 2 || ENTER.t < 1) return null;
@@ -2799,7 +2817,7 @@ function findInteraction() {
       return { key: s.id + 's', label: 'Siphon fuel into the jerry can', info: 'Can ' + Math.round(h.res) + ' / 20 L', need: 2.5,
         run: () => { const gg = lootGrid(s), a = Math.min(gg.fuel, 20 - h.res); gg.fuel -= a; h.res += a; toast('Siphoned ' + Math.round(a) + ' L', '', 1800); invChanged(); } };
     if (g && g.items.length === 0) return { key: s.id, note: 'Empty ' + LOOT_LABEL[k] };
-    return { key: s.id + 'o', label: (g ? 'Open the ' : 'Search the ') + LOOT_LABEL[k], need: 0.3, run: () => openLoot(s) };
+    return { key: s.id + 'o', label: (g ? 'Open the ' : 'Search the ') + LOOT_LABEL[k], need: 0, run: () => openLoot(s) };
   }
   if (T && T.kind === 'truck') {
     if (T.part) return partAction(T.part, false);   // doors and tailgate; tools work on the rest of the body
@@ -2899,7 +2917,12 @@ function interaction(dt) {
   if (!holding) G.useLock = false;   // one action per press: let go to do the next one
   if (G.interact !== it.key) { G.interact = it.key; G.interactT = 0; }
   G.interactT = holding && !G.useLock ? G.interactT + dt : Math.max(0, G.interactT - dt * 2);
-  const need = it.need || 1.3;
+  const need = it.need ?? 1.3;
+  if (need === 0) {   // instant (doors, containers): on the click, no bar
+    $('prog').style.width = '0%';
+    if (holding && !G.useLock) { G.useLock = true; G.interactT = 0; it.run(); }
+    return;
+  }
   $('prog').style.width = Math.min(100, G.interactT / need * 100) + '%';
   if (G.interactT >= need) { G.interactT = 0; G.useLock = true; it.run(); }
 }

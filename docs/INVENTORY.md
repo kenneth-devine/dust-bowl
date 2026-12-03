@@ -267,9 +267,10 @@ To match the low-poly aesthetic of the trees, truck, and buildings:
   the cab. F, B and V are gone. Fuel and Truck meters show in the cab; outside only while you look at the truck with a
   jerry can (fuel) or a wrench (structure, with your scrap count).
 * **Truck doors (Dec 2026):** the truck's storage opens through its doors: right-click a door or the tailgate to open
-  or close it (a ring around the dot shows what you can use). E at an open door shows the cab storage, E at the open
+  or close it at once (a ring around the dot shows what you can use; doors, the tailgate and containers open on the
+  click, with no bar; an open door or tailgate can also be clicked on its own panel, inside face included). E at an open door shows the cab storage, E at the open
   tailgate the bed and racks; the truck's grids also count as "in reach" only there (pick-ups, the jug). X at the open
-  driver's door gets in. In the driver's seat (first person) you can open and close the doors by looking at them.
+  driver's door gets in, and the view glides into the seat; getting out, it glides back out through the door. In the driver's seat (first person) you can open and close the doors by looking at them.
   The doors close by themselves when the truck drives off.
 * **Food and health (light):** Food (two game days from full to empty) and Health (shown below 100). Food items apply
   their `consumables.cold` values (hunger, thirst, health); medical items add `health`. Health only drops while food or

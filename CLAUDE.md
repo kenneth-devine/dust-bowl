@@ -84,7 +84,8 @@ the end of `docs/INVENTORY.md`.
   Truck meters show in the cab, or outside while aiming at the truck with a jerry can (fuel) or a wrench (structure).
   Doors and tailgate are hinged parts in `js/truck.js` (`setDoor`, `doorOpen`); right-click opens/closes them (also
   from the driver's seat in first person). Storage needs an open door (cab) or the open tailgate (bed, racks) next to
-  you (`nearPart()`, `reach()`); X gets in only at the open driver's door. Cameras: first person, hood, chase (C);
+  you (`nearPart()`, `reach()`); X gets in only at the open driver's door (`ENTER` / `EXIT` camera glides). Actions
+  with `need: 0` run on the click (doors, containers), others fill a bar while held. Cameras: first person, hood, chase (C);
   the mouse is captured in the truck too.
   Food and health meters: gentle, health only drops while food or water is empty and never below 10.
 - Keep item data in the JSON files; game code reads `use` / `needs`, never item ids for rules where a field would do.
