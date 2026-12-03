@@ -74,6 +74,7 @@ and walk into the empty towns.
 | **Right-click** (hold) | On foot: use what the dot in the middle points at (doors and tailgate, crates, wrecks, pumps, items on the ground, water), or the item in your hand (eat, drink, bandage). Jerry can in hand + truck: pour fuel. Wrench in hand + truck: repair with scrap from your backpack |
 | **E** | Inventory: backpack, hotbar; the cab (from the seat or at an open door) or the bed and racks (at the open tailgate). Drag an item out to drop it |
 | **1 - 5** | Take a hotbar item in hand |
+| **O** | Open this place in Google Earth (new tab), facing your view |
 | **Z** | Fly (noclip) |
 | **C** | Camera: first person, hood, chase (the mouse looks around) |
 | **G** | Quick menu: time of day, weather, god mode |

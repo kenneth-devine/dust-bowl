@@ -1867,6 +1867,19 @@ function toggleFoot() {
     FOOT.on = false; camInit = false; camMode = 2; camYaw = 0; camPitch = 0; lockPointer();
   }
 }
+/* O: the same place in Google Earth (web), from the camera: position, height, compass heading and tilt.
+   Heading: grid bearing plus the LCC grid convergence (C.inv), so it points the same way on the real globe. */
+function openEarth() {
+  const d = camera.getWorldDirection(_v6), cx = camera.position.x, cz = camera.position.z;
+  const ll = C.inv(wxOf(cx), wyOf(cz), [0, 0, 0]);
+  const heading = (((Math.atan2(d.x, -d.z) + ll[2]) * 180 / Math.PI) % 360 + 360) % 360;
+  const tilt = clamp(90 + Math.asin(clamp(d.y, -1, 1)) * 180 / Math.PI, 0, 90);   // 90: level, 0: straight down
+  const alt = Math.max(camera.position.y, ground(cx, cz).h + 1.7);
+  const url = `https://earth.google.com/web/@${ll[1].toFixed(6)},${ll[0].toFixed(6)},${alt.toFixed(1)}a,0d,60y,${heading.toFixed(1)}h,${tilt.toFixed(1)}t,0r`;
+  unlockPointer(); window.open(url, '_blank', 'noopener');
+  toast('Opened Google Earth here in a new tab', '', 2200);
+  return url;
+}
 function toggleFly() {
   if (!FOOT.on) { if (truck.speed > 4) { toast('Slow down first'); return; } toggleFoot(); if (!FOOT.on) return; }
   FOOT.fly = !FOOT.fly; FOOT.v.set(0, 0, 0);
@@ -2034,6 +2047,7 @@ window.addEventListener('keydown', (e) => {
   }
   if (e.code === 'Tab') e.preventDefault();
   if (INVMODE && invUI.keydown(e)) { e.preventDefault(); return; }   // R rotates while dragging, 1-5 binds the item under the mouse
+  if (e.code === 'KeyO' && !e.repeat && G.state === 'drive' && !G.paused && !INVMODE) { openEarth(); return; }   // a new tab needs the key event itself
   if (!keys.has(e.code)) pressed.add(e.code);
   keys.add(e.code);
   if (['Space', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(e.code) || (FOOT.fly && e.code.startsWith('Control'))) e.preventDefault();
@@ -3896,7 +3910,7 @@ function frame(now) {
     }
     $('loading').classList.add('hide');
     buildTitle(store.get('save', null));
-    window.__dl = { openMap, mapView, drawMap, MT, mapCenter, setMapStyle, parseCoords, raid: () => spawnRaider(), frameSim: (secs) => { for (let i = 0; i < secs * 30; i++) { updateRaiders(1 / 30); for (let k = 0; k < 4; k++) { for (const v of vehicles) v.step(FIXED); for (const v of vehicles) if (v.ai) { collideObstacles(v); collideCars(truck, v); } } } return vehicles.map(v => v.ai ? [+v.pos.distanceTo(truck.pos).toFixed(1), +v.speed.toFixed(1), v.hp, !!v.dead] : 'truck'); }, snap: () => { camInit = false; for (let i = 0; i < 90; i++) updateCamera(1 / 30, truck); lodDirty = true; lodUpdate(); }, sim: (secs, ctl) => { const out = []; const n = Math.round(secs / FIXED); for (let i = 0; i < n; i++) { const wx = wxOf(truck.pos.x), wy = wyOf(truck.pos.z); refreshCarRoads(wx, wy); if (i % 60 === 0) { truck.surfCache = C.surfaceAt(wx, wy, truck.pos.y); lodUpdate(); } if (i % 6 === 0) truck.waterY = C.waterAt(wx, wy).lvl; truck.ctl = Object.assign({ thr: 0, brk: 0, steer: 0, hb: 0 }, typeof ctl === 'function' ? ctl(i * FIXED, truck) : ctl); truck.step(FIXED); collideObstacles(truck); if (Math.abs(truck.pos.x) > 2500 || Math.abs(truck.pos.z) > 2500) rebase(Math.round(wxOf(truck.pos.x) / 1000) * 1000, Math.round(wyOf(truck.pos.z) / 1000) * 1000); if (i % 120 === 0) out.push([+(i * FIXED).toFixed(1), +truck.speed.toFixed(1), truck.gear, Math.round(truck.rpm), +truck.up.y.toFixed(2), GQ.road ? 1 : 0, +(truck.pos.y - ground(truck.pos.x, truck.pos.z).h).toFixed(2)]); } return out; }, G, truck, C, NODES, scene, renderer, camera, startAt, STARTS, U, vehicles, setCam: (m) => { camMode = m; }, setView: (yaw, pitch, dist) => { camYaw = yaw; camPitch = pitch; if (dist) camDist = dist; lookIdle = -1e9; }, truckModel, cabView, PAINTS, ground, wxOf, wyOf, region: () => region, sunVector, FOOT, updateFoot, toggleFoot, toggleFly, keys, pressed, findInteraction, OBST, WEATHERS, roomAt, setFlash: (v) => { flashOn = !!v; }, INV, O, truckModel, camera, getCam: () => [camMode, camYaw, ENTER.t], setYaw: (y) => { camYaw = y; }, ICONS, MODELS, AIM, aimTarget, eatItem, CAT, invOpen: (m, g) => openInv(m, g), invClose: () => closeInv(), packInv, loadInv, lootGrid, openLoot, dropItem, skyNow: () => { updateAtmosphere(0); updateSkyCube(true); updateEnv(true); }, postMat, frameRender: () => { updateSkyCube(false); renderFrame(); } };
+    window.__dl = { openMap, mapView, drawMap, MT, mapCenter, setMapStyle, parseCoords, raid: () => spawnRaider(), frameSim: (secs) => { for (let i = 0; i < secs * 30; i++) { updateRaiders(1 / 30); for (let k = 0; k < 4; k++) { for (const v of vehicles) v.step(FIXED); for (const v of vehicles) if (v.ai) { collideObstacles(v); collideCars(truck, v); } } } return vehicles.map(v => v.ai ? [+v.pos.distanceTo(truck.pos).toFixed(1), +v.speed.toFixed(1), v.hp, !!v.dead] : 'truck'); }, snap: () => { camInit = false; for (let i = 0; i < 90; i++) updateCamera(1 / 30, truck); lodDirty = true; lodUpdate(); }, sim: (secs, ctl) => { const out = []; const n = Math.round(secs / FIXED); for (let i = 0; i < n; i++) { const wx = wxOf(truck.pos.x), wy = wyOf(truck.pos.z); refreshCarRoads(wx, wy); if (i % 60 === 0) { truck.surfCache = C.surfaceAt(wx, wy, truck.pos.y); lodUpdate(); } if (i % 6 === 0) truck.waterY = C.waterAt(wx, wy).lvl; truck.ctl = Object.assign({ thr: 0, brk: 0, steer: 0, hb: 0 }, typeof ctl === 'function' ? ctl(i * FIXED, truck) : ctl); truck.step(FIXED); collideObstacles(truck); if (Math.abs(truck.pos.x) > 2500 || Math.abs(truck.pos.z) > 2500) rebase(Math.round(wxOf(truck.pos.x) / 1000) * 1000, Math.round(wyOf(truck.pos.z) / 1000) * 1000); if (i % 120 === 0) out.push([+(i * FIXED).toFixed(1), +truck.speed.toFixed(1), truck.gear, Math.round(truck.rpm), +truck.up.y.toFixed(2), GQ.road ? 1 : 0, +(truck.pos.y - ground(truck.pos.x, truck.pos.z).h).toFixed(2)]); } return out; }, G, truck, C, NODES, scene, renderer, camera, startAt, STARTS, U, vehicles, setCam: (m) => { camMode = m; }, setView: (yaw, pitch, dist) => { camYaw = yaw; camPitch = pitch; if (dist) camDist = dist; lookIdle = -1e9; }, truckModel, cabView, PAINTS, ground, wxOf, wyOf, region: () => region, sunVector, FOOT, updateFoot, toggleFoot, toggleFly, keys, pressed, findInteraction, OBST, WEATHERS, roomAt, setFlash: (v) => { flashOn = !!v; }, INV, O, openEarthUrl: () => { const o = window.open; window.open = () => null; try { return openEarth(); } finally { window.open = o; } }, truckModel, camera, getCam: () => [camMode, camYaw, ENTER.t], setYaw: (y) => { camYaw = y; }, ICONS, MODELS, AIM, aimTarget, eatItem, CAT, invOpen: (m, g) => openInv(m, g), invClose: () => closeInv(), packInv, loadInv, lootGrid, openLoot, dropItem, skyNow: () => { updateAtmosphere(0); updateSkyCube(true); updateEnv(true); }, postMat, frameRender: () => { updateSkyCube(false); renderFrame(); } };
     requestAnimationFrame(frame);
   } catch (e) {
     console.error(e);
