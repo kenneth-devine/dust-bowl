@@ -297,5 +297,34 @@ log('\nbuildings (walkable ground floors)');
   const nd2 = C.buildNode(0, Math.floor(x / 256), Math.floor(y / 256));
   check(Array.prototype.join.call(nd2.bmesh.pos, ',') === Array.prototype.join.call(P, ',') && Array.prototype.join.call(nd2.bitems, ',') === Array.prototype.join.call(IT, ','), 'buildings are deterministic');
 }
+log('\nplants clear of roads and buildings');
+{ // no part of a plant (model reach x its scale) may overlap a road (bridges too) or a building of its node
+  const RW = C.RW, VR = C.VEG_R;
+  let plants = 0, onRoad = 0, inBld = 0, bridges = 0;
+  for (const [lo, la] of [spots.nyc, spots.denver, spots.flagstaff, spots.glenwood, [-80.61, 40.36]]) {
+    const [px, py] = C.fwd(lo, la);
+    for (const lv of [0, 1, 2]) for (let dj = -1; dj <= 1; dj++) for (let di = -1; di <= 1; di++) {
+      const S = 256 * 2 ** lv, ix = Math.floor(px / S) + di, iy = Math.floor(py / S) + dj, nd = C.buildNode(lv, ix, iy);
+      const x0 = ix * S, y0 = iy * S, seg = C.gather(x0, y0, x0 + S, y0 + S, 200, 0, 1 << lv), B = nd.bld || [];
+      for (let k = 0; k < seg.n; k++) if (seg.br[k]) bridges++;
+      for (const g of nd.veg || []) for (let q = 0; q < g.n; q++) {
+        const m = g.m.subarray(q * 16, q * 16 + 16), x = x0 + m[12], y = y0 - m[14], R = Math.hypot(m[0], m[1], m[2]) * VR[g.type];
+        plants++;
+        for (let k = 0; k < seg.n; k++) {
+          const ax = seg.ax[k], ay = seg.ay[k], ex = seg.bx[k] - ax, ey = seg.by[k] - ay, ll = ex * ex + ey * ey;
+          let t = ll > 0 ? ((x - ax) * ex + (y - ay) * ey) / ll : 0; t = Math.max(0, Math.min(1, t));
+          if (Math.hypot(x - ax - ex * t, y - ay - ey * t) < RW[seg.cls[k]] + R) { onRoad++; break; }
+        }
+        for (let o = 0; o < B.length; o += 9) {
+          const cx = x0 + B[o], cy = y0 - B[o + 2], c = Math.cos(B[o + 3]), s = Math.sin(B[o + 3]);
+          if (Math.abs((x - cx) * c + (y - cy) * s) < B[o + 4] / 2 + R && Math.abs(-(x - cx) * s + (y - cy) * c) < B[o + 5] / 2 + R) { inBld++; break; }
+        }
+      }
+    }
+  }
+  log('  plants', plants, 'bridge segments seen', bridges, 'over a road', onRoad, 'in a building', inBld);
+  check(plants > 1000 && onRoad === 0, 'no plant reaches a road or a bridge deck');
+  check(inBld === 0, 'no plant reaches a building');
+}
 log(fails ? `\n${fails} check(s) FAILED` : '\nall checks passed');
 if (isNode && fails) process.exitCode = 1;

@@ -68,6 +68,10 @@ Keep these in mind (the code is laid out for them):
 - **Custom baked structures:** a hand-made plan (walls, openings, contents, roof props) given to `bldEmit()`, placed
   from a baked list at real positions like `SALT_FLATS` (landmarks: Golden Gate wreck, arch husk, ...).
 - Keep it deterministic (seeds from positions, `mulberry`), node-local float32, and physics from the same plan.
+- Plants never touch roads or buildings: the vegetation scatter runs after the buildings and drops a plant whose
+  footprint (`VEG_R[type]` x its xz scale, plus lean) reaches any road segment (bridges included, `roadOverlap()`),
+  a live footprint (`inBuilding`) or a lot / station box of this node or its neighbours (`HX`, 40 m ring).
+  `test_core.js` checks it. Change `VEG_R` if the plant models in main.js change size.
 
 ### 2c. Inventory and items (Dec 2026: first pass of docs/INVENTORY.md)
 

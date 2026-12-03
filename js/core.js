@@ -989,6 +989,19 @@ function nearestSeg(seg, px, py, maxD, skipBr) {
   return NR.k;
 }
 
+/* any road (bridges too) whose drivable half width RW (+0.5 m for rails) comes within R of (px, py) */
+function roadOverlap(seg, px, py, R) {
+  if (!seg) return false;
+  for (let k = 0; k < seg.n; k++) {
+    const w = RW[seg.cls[k]] + 0.5 + R, ax = seg.ax[k], ay = seg.ay[k], ex = seg.bx[k] - ax, ey = seg.by[k] - ay, qx = px - ax, qy = py - ay;
+    if (qx < Math.min(0, ex) - w || qx > Math.max(0, ex) + w || qy < Math.min(0, ey) - w || qy > Math.max(0, ey) + w) continue;
+    const ll = ex * ex + ey * ey; let t = ll > 0 ? (qx * ex + qy * ey) / ll : 0; t = t < 0 ? 0 : t > 1 ? 1 : t;
+    const dx = qx - ex * t, dy = qy - ey * t;
+    if (dx * dx + dy * dy < w * w) return true;
+  }
+  return false;
+}
+
 /* apply lakes, roads, rivers to a natural height (needs natural() just called) */
 function lakeCarve(h) {
   const lc = S.lakecov;
@@ -1201,6 +1214,9 @@ C.prairie = prairie;
 /* ---------------- vegetation ---------------- */
 const T_CON = 0, T_BRD = 1, T_DEAD = 2, T_SHR = 3, T_SAG = 4, T_JOS = 5, T_ROCK = 6, T_JUN = 7, T_PALM = 8, NTYPES = 9;
 C.NTYPES = NTYPES;
+// horizontal reach of each plant's unit model (VEG_GEO in main.js, jitter included), times its xz scale
+const VEG_R = [0.5, 0.56, 0.42, 0.63, 0.26, 0.45, 0.78, 0.52, 0.56];
+C.VEG_R = VEG_R;
 const dens = new Float32Array(NTYPES);
 function vegDensity(grp, h, lat, lon, slope, forest, rough, cv) {
   dens.fill(0);
@@ -1865,12 +1881,12 @@ function buildNode0(level, ix, iy) {
   const bgate = LIVE.on && level <= 3 && bldGated(level, x0, y0, x1, y1);
   if (bgate) {
     const minH = [0, 0, 12, 40][level]; // real cities are dense: far LODs keep only what reads on the skyline
-    for (const k of tilesFor(ZV, x0 - 30, y0 - 30, x1 + 30, y1 + 30, new Set())) {
+    for (const k of tilesFor(ZV, x0 - 40, y0 - 40, x1 + 40, y1 + 40, new Set())) {
       const t = LIVE.vec.get(k); if (!t || !t.bld) continue;
       const A = t.bld, nb = A.length / 6;
       for (let q = 0; q < nb; q++) {
         const o = q * 6, cx = A[o], cy = A[o + 1];
-        if (cx < x0 - 30 || cx >= x1 + 30 || cy < y0 - 30 || cy >= y1 + 30) continue;
+        if (cx < x0 - 40 || cx >= x1 + 40 || cy < y0 - 40 || cy >= y1 + 40) continue;
         const id = (hash2(t.x * 65536 + q, t.y, 131) * 16777216) | 0;
         let ht = A[o + 5];
         if (!(ht > 5.5)) ht = (1 + Math.floor(hash2(t.x + q, t.y, 132) * 2.2)) * 3.4 + 1.5; // height not mapped
@@ -1895,6 +1911,100 @@ function buildNode0(level, ix, iy) {
     return false;
   };
 
+  /* ---- buildings (husks) ---- */
+  const B = [], HX = [], hx = (x, y, a, w, d) => HX.push(x, y, Math.cos(a), Math.sin(a), w / 2, d / 2);
+  if (towns.length && level <= 3) {
+    const minH = [0, 0, 7, 22][level];
+    const LOT = 40;
+    const segs = csegs || ctrlSegs(linesIn(x0 - 300, y0 - 300, x1 + 300, y1 + 300), x0, y0, x1, y1, 400);
+    for (let gy = Math.floor((y0 - 40) / LOT); gy < Math.ceil((y1 + 40) / LOT); gy++) for (let gx = Math.floor((x0 - 40) / LOT); gx < Math.ceil((x1 + 40) / LOT); gx++) {
+      const x = (gx + 0.2 + 0.6 * hash2(gx, gy, 101)) * LOT, y = (gy + 0.2 + 0.6 * hash2(gx, gy, 102)) * LOT;
+      if (x < x0 - 40 || x >= x1 + 40 || y < y0 - 40 || y >= y1 + 40) continue;
+      const inside = x >= x0 && x < x1 && y >= y0 && y < y1;   // outside: a neighbour's lot, only to keep trees off it
+      const [t, tp] = townInfluence(towns, x, y);
+      if (t <= 0) continue;
+      if (LIVE.on && (!bgate || vecAt(x, y, ZV) !== null)) continue; // real footprints here (or not loaded at this range)
+      const big = tp.pop > 150000;
+      const prob = sstep(0, 0.3, t) * (tp.ham ? 0.5 : big ? 0.8 : 0.65);
+      if (hash2(gx, gy, 103) > prob) continue;
+      const c = t;
+      let floors = 1 + Math.floor(hash2(gx, gy, 104) * 2.6);
+      if (big) floors += Math.floor(Math.pow(c, 3.2) * hash2(gx, gy, 105) * Math.min(48, 5 + tp.pop / 35000));
+      else if (tp.pop > 20000) floors += Math.floor(c * c * hash2(gx, gy, 105) * 4);
+      const ht = floors * 3.4 + 1.5;
+      if (ht < minH) continue;
+      const [rd, ang, rcls] = ctrlRoadDist(segs, x, y);
+      let w = 10 + hash2(gx, gy, 106) * 16, dd = 10 + hash2(gx, gy, 107) * 14;
+      if (floors > 6) { w = 20 + hash2(gx, gy, 108) * 16; dd = 20 + hash2(gx, gy, 109) * 14; }
+      if (rd < RFLAT[rcls] + 10 + Math.max(w, dd) * 0.6) continue;
+      const yaw = rd < 260 ? ang : hash2(gx, gy, 110) * 6.28;
+      if (!inside) { hx(x, y, yaw, w, dd); continue; }   // (water not checked out there: keeping trees off is the safe side)
+      const hn = natural(x, y);
+      if (S.water > -1e8 && hn < S.water + 1.5 && !wlive) continue;
+      if (WG && wetNear(x, y, hn, 1.5)) continue;
+      hx(x, y, yaw, w, dd);
+      B.push(x - x0, hn - 2, -(y - y0), yaw, w, dd, ht + 2, floors > 8 ? 1 : 0, gx * 7919 + gy * 104729 & 0x7fffffff);
+    }
+    // gas station per town (on its main road)
+    if (level <= 2) for (const tp of towns) {
+      let sx, sy, ang;
+      if (tp.ham) { sx = tp.x + tp.ty * (RFLAT[tp.cls] + 20) * -1; sy = tp.y - tp.tx * (RFLAT[tp.cls] + 20) * -1; ang = Math.atan2(tp.ty, tp.tx); }
+      else {
+        const ids2 = linesIn(tp.x - 3000, tp.y - 3000, tp.x + 3000, tp.y + 3000);
+        let best = 1e9; sx = tp.x; sy = tp.y; ang = 0;
+        for (const id of ids2) { const L = C.lines[id]; if (L.kind) continue; for (let i = 0; i < L.n - 1; i++) { const dd = Math.hypot(L.px[i] - tp.x, L.py[i] - tp.y); if (dd < best && dd > tp.r * 0.35) { best = dd; const ex = L.px[i + 1] - L.px[i], ey = L.py[i + 1] - L.py[i], el = Math.hypot(ex, ey) || 1; sx = L.px[i] + ey / el * (RFLAT[L.cls] + 22); sy = L.py[i] - ex / el * (RFLAT[L.cls] + 22); ang = Math.atan2(ey, ex); } } }
+      }
+      if (sx < x0 - 40 || sx >= x1 + 40 || sy < y0 - 40 || sy >= y1 + 40) continue;
+      if (LIVE.on && (!bgate || vecAt(sx, sy, ZV) !== null)) continue; // real fuel stations here
+      const ox = sx - Math.sin(ang) * 0 + Math.cos(ang + Math.PI / 2) * 16, oy = sy + Math.sin(ang + Math.PI / 2) * 16;
+      hx(sx, sy, ang, 16, 10); hx(ox, oy, ang, 12, 9);
+      if (sx < x0 || sx >= x1 || sy < y0 || sy >= y1) continue;
+      const hn = natural(sx, sy);
+      B.push(sx - x0, hn - 0.3, -(sy - y0), ang, 16, 10, 5.4, 2, tp.i * 31 + 7);
+      B.push(ox - x0, natural(ox, oy) - 1.5, -(oy - y0), ang, 12, 9, 5, 0, tp.i * 31 + 8);
+    }
+  }
+  if (LB.length) {
+    for (let q = 0; q < LB.length; q += 8) {
+      if (!LB[q + 7]) continue; // neighbour's building: only for keeping trees out
+      const cx = LB[q], cy = LB[q + 1], w = LB[q + 2], d = LB[q + 3], yaw = LB[q + 4], ht = LB[q + 5];
+      const c = Math.cos(yaw), s = Math.sin(yaw);
+      let hb = 1e9;
+      for (const [a, b] of [[-1, -1], [1, -1], [1, 1], [-1, 1], [0, 0]]) hb = Math.min(hb, gridH(cx + a * w / 2 * c - b * d / 2 * s, cy + a * w / 2 * s + b * d / 2 * c));
+      natural(cx, cy);
+      if (S.water > -1e8 && hb < S.water + 0.5 && !wlive) continue;
+      if (WG && wetNear(cx, cy, hb, 0.5)) continue;
+      B.push(cx - x0, hb - 1, -(cy - y0), yaw, w, d, ht + 1, ht > 30 ? 1 : 0, LB[q + 6]);
+    }
+  }
+  // live fuel stations: a pump canopy beside the nearest road
+  if (bgate && level <= 2) for (const k of tilesFor(ZV, x0 - 40, y0 - 40, x1 + 40, y1 + 40, new Set())) {
+    const t = LIVE.vec.get(k); if (!t || !t.fuel) continue;
+    for (let q = 0; q < t.fuel.length; q += 2) {
+      const fx = t.fuel[q], fy = t.fuel[q + 1];
+      if (fx < x0 - 40 || fx >= x1 + 40 || fy < y0 - 40 || fy >= y1 + 40) continue;
+      let sx = fx, sy = fy, ang = 0;
+      if (roads && nearestSeg(roads, fx, fy, 90, true) >= 0) {
+        const k2 = NR.k, ex = roads.bx[k2] - roads.ax[k2], ey = roads.by[k2] - roads.ay[k2], el = Math.hypot(ex, ey) || 1;
+        const off = (RFLAT[roads.cls[k2]] + 9) * NR.side;
+        const rx = roads.ax[k2] + ex * NR.t, ry = roads.ay[k2] + ey * NR.t;
+        sx = rx - ey / el * off; sy = ry + ex / el * off; ang = Math.atan2(ey, ex);
+        if (Math.hypot(sx - rx, sy - ry) > Math.hypot(fx - rx, fy - ry) + 6) { sx = fx; sy = fy; }
+      }
+      if (inBuilding(sx, sy, 0)) continue;
+      hx(sx, sy, ang, 16, 10);
+      if (sx < x0 || sx >= x1 || sy < y0 || sy >= y1) continue;
+      B.push(sx - x0, gridH(sx, sy) - 0.3, -(sy - y0), ang, 16, 10, 5.4, 2, (hash2(t.x * 64 + q, t.y, 133) * 16777216) | 0);
+    }
+  }
+  /* lots, stations: [x, y, cos, sin, half w, half d] in world metres, this node's and its neighbours' (40 m) */
+  const inHusk = (x, y, pad) => {
+    for (let q = 0; q < HX.length; q += 6) {
+      const ex = x - HX[q], ey = y - HX[q + 1];
+      if (Math.abs(ex * HX[q + 2] + ey * HX[q + 3]) < HX[q + 4] + pad && Math.abs(-ex * HX[q + 3] + ey * HX[q + 2]) < HX[q + 5] + pad) return true;
+    }
+    return false;
+  };
   /* ---- vegetation scatter ---- */
   if (level <= 2) {
     const spacing = [6.5, 11, 18][level], dmul = [1, 0.5, 0.2][level];
@@ -1908,7 +2018,6 @@ function buildNode0(level, ix, iy) {
       if (x < x0 || x >= x1 || y < y0 || y >= y1) continue;
       const fi = (x - x0) / dx, fj = (y - y0) / dx, vi = Math.round(fj) * (res + 1) + Math.round(fi);
       if (rdist[vi] < 6 + dx * 0.3) continue;
-      if (LB.length && inBuilding(x, y, 1.5)) continue;
       const h = gridH(x, y);
       if (WG) { if (wetNear(x, y, h, 0.6)) continue; }       // in the water or right at its edge
       else if ((oceanHits > 0 && h < 0.6) || (lakeHits > 0 && h < lakeLvl + 0.4)) continue; // under water
@@ -1944,6 +2053,9 @@ function buildNode0(level, ix, iy) {
         case T_PALM: sc = 9 + r2 * 8; sxz = sc; pitch = (r3 - 0.5) * 0.12; cr_ = .3; cg = .34; cb = .16; break;
       }
       if (pick !== T_ROCK && pick !== T_PALM && hash2(GX, GY, 91) < 0.07 && pick !== T_SHR) { pick = T_DEAD; cr_ = .33; cg = .29; cb = .25; }
+      // no part of a plant may reach a road (bridges too) or a building: footprint = model reach x scale (+ lean)
+      const R = pick === T_ROCK ? Math.max(sxz, sc) * VEG_R[pick] : sxz * VEG_R[pick] + sc * Math.abs(Math.sin(pitch));
+      if (roadOverlap(roads, x, y, R) || (LB.length && inBuilding(x, y, Math.max(1.5, R))) || inHusk(x, y, R + 0.5)) continue;
       // on a slope sink the plant by its downhill overhang, so it does not hover on the low side
       lists[pick].push(x - x0, h - (pick === T_ROCK ? sc * 0.35 : 0.2 + Math.min(slope, 1) * Math.min(sxz, 3) * 0.35), -(y - y0), yaw, pitch, roll, sxz, sc, cr_, cg, cb);
     }
@@ -1960,85 +2072,6 @@ function buildNode0(level, ix, iy) {
     }
   }
 
-  /* ---- buildings (husks) ---- */
-  const B = [];
-  if (towns.length && level <= 3) {
-    const minH = [0, 0, 7, 22][level];
-    const LOT = 40;
-    const segs = csegs || ctrlSegs(linesIn(x0 - 300, y0 - 300, x1 + 300, y1 + 300), x0, y0, x1, y1, 400);
-    for (let gy = Math.floor(y0 / LOT); gy < Math.ceil(y1 / LOT); gy++) for (let gx = Math.floor(x0 / LOT); gx < Math.ceil(x1 / LOT); gx++) {
-      const x = (gx + 0.2 + 0.6 * hash2(gx, gy, 101)) * LOT, y = (gy + 0.2 + 0.6 * hash2(gx, gy, 102)) * LOT;
-      if (x < x0 || x >= x1 || y < y0 || y >= y1) continue;
-      const [t, tp] = townInfluence(towns, x, y);
-      if (t <= 0) continue;
-      if (LIVE.on && (!bgate || vecAt(x, y, ZV) !== null)) continue; // real footprints here (or not loaded at this range)
-      const big = tp.pop > 150000;
-      const prob = sstep(0, 0.3, t) * (tp.ham ? 0.5 : big ? 0.8 : 0.65);
-      if (hash2(gx, gy, 103) > prob) continue;
-      const c = t;
-      let floors = 1 + Math.floor(hash2(gx, gy, 104) * 2.6);
-      if (big) floors += Math.floor(Math.pow(c, 3.2) * hash2(gx, gy, 105) * Math.min(48, 5 + tp.pop / 35000));
-      else if (tp.pop > 20000) floors += Math.floor(c * c * hash2(gx, gy, 105) * 4);
-      const ht = floors * 3.4 + 1.5;
-      if (ht < minH) continue;
-      const [rd, ang, rcls] = ctrlRoadDist(segs, x, y);
-      let w = 10 + hash2(gx, gy, 106) * 16, dd = 10 + hash2(gx, gy, 107) * 14;
-      if (floors > 6) { w = 20 + hash2(gx, gy, 108) * 16; dd = 20 + hash2(gx, gy, 109) * 14; }
-      if (rd < RFLAT[rcls] + 10 + Math.max(w, dd) * 0.6) continue;
-      const hn = natural(x, y);
-      if (S.water > -1e8 && hn < S.water + 1.5 && !wlive) continue;
-      if (WG && wetNear(x, y, hn, 1.5)) continue;
-      const yaw = rd < 260 ? ang : hash2(gx, gy, 110) * 6.28;
-      B.push(x - x0, hn - 2, -(y - y0), yaw, w, dd, ht + 2, floors > 8 ? 1 : 0, gx * 7919 + gy * 104729 & 0x7fffffff);
-    }
-    // gas station per town (on its main road)
-    if (level <= 2) for (const tp of towns) {
-      let sx, sy, ang;
-      if (tp.ham) { sx = tp.x + tp.ty * (RFLAT[tp.cls] + 20) * -1; sy = tp.y - tp.tx * (RFLAT[tp.cls] + 20) * -1; ang = Math.atan2(tp.ty, tp.tx); }
-      else {
-        const ids2 = linesIn(tp.x - 3000, tp.y - 3000, tp.x + 3000, tp.y + 3000);
-        let best = 1e9; sx = tp.x; sy = tp.y; ang = 0;
-        for (const id of ids2) { const L = C.lines[id]; if (L.kind) continue; for (let i = 0; i < L.n - 1; i++) { const dd = Math.hypot(L.px[i] - tp.x, L.py[i] - tp.y); if (dd < best && dd > tp.r * 0.35) { best = dd; const ex = L.px[i + 1] - L.px[i], ey = L.py[i + 1] - L.py[i], el = Math.hypot(ex, ey) || 1; sx = L.px[i] + ey / el * (RFLAT[L.cls] + 22); sy = L.py[i] - ex / el * (RFLAT[L.cls] + 22); ang = Math.atan2(ey, ex); } } }
-      }
-      if (sx < x0 || sx >= x1 || sy < y0 || sy >= y1) continue;
-      if (LIVE.on && (!bgate || vecAt(sx, sy, ZV) !== null)) continue; // real fuel stations here
-      const hn = natural(sx, sy);
-      B.push(sx - x0, hn - 0.3, -(sy - y0), ang, 16, 10, 5.4, 2, tp.i * 31 + 7);
-      const ox = sx - Math.sin(ang) * 0 + Math.cos(ang + Math.PI / 2) * 16, oy = sy + Math.sin(ang + Math.PI / 2) * 16;
-      B.push(ox - x0, natural(ox, oy) - 1.5, -(oy - y0), ang, 12, 9, 5, 0, tp.i * 31 + 8);
-    }
-  }
-  if (LB.length) {
-    for (let q = 0; q < LB.length; q += 8) {
-      if (!LB[q + 7]) continue; // neighbour's building: only for keeping trees out
-      const cx = LB[q], cy = LB[q + 1], w = LB[q + 2], d = LB[q + 3], yaw = LB[q + 4], ht = LB[q + 5];
-      const c = Math.cos(yaw), s = Math.sin(yaw);
-      let hb = 1e9;
-      for (const [a, b] of [[-1, -1], [1, -1], [1, 1], [-1, 1], [0, 0]]) hb = Math.min(hb, gridH(cx + a * w / 2 * c - b * d / 2 * s, cy + a * w / 2 * s + b * d / 2 * c));
-      natural(cx, cy);
-      if (S.water > -1e8 && hb < S.water + 0.5 && !wlive) continue;
-      if (WG && wetNear(cx, cy, hb, 0.5)) continue;
-      B.push(cx - x0, hb - 1, -(cy - y0), yaw, w, d, ht + 1, ht > 30 ? 1 : 0, LB[q + 6]);
-    }
-  }
-  // live fuel stations: a pump canopy beside the nearest road
-  if (bgate && level <= 2) for (const k of tilesFor(ZV, x0, y0, x1, y1, new Set())) {
-    const t = LIVE.vec.get(k); if (!t || !t.fuel) continue;
-    for (let q = 0; q < t.fuel.length; q += 2) {
-      const fx = t.fuel[q], fy = t.fuel[q + 1];
-      if (fx < x0 || fx >= x1 || fy < y0 || fy >= y1) continue;
-      let sx = fx, sy = fy, ang = 0;
-      if (roads && nearestSeg(roads, fx, fy, 90, true) >= 0) {
-        const k2 = NR.k, ex = roads.bx[k2] - roads.ax[k2], ey = roads.by[k2] - roads.ay[k2], el = Math.hypot(ex, ey) || 1;
-        const off = (RFLAT[roads.cls[k2]] + 9) * NR.side;
-        const rx = roads.ax[k2] + ex * NR.t, ry = roads.ay[k2] + ey * NR.t;
-        sx = rx - ey / el * off; sy = ry + ex / el * off; ang = Math.atan2(ey, ex);
-        if (Math.hypot(sx - rx, sy - ry) > Math.hypot(fx - rx, fy - ry) + 6) { sx = fx; sy = fy; }
-      }
-      if (sx < x0 || sx >= x1 || sy < y0 || sy >= y1 || inBuilding(sx, sy, 0)) continue;
-      B.push(sx - x0, gridH(sx, sy) - 0.3, -(sy - y0), ang, 16, 10, 5.4, 2, (hash2(t.x * 64 + q, t.y, 133) * 16777216) | 0);
-    }
-  }
   if (B.length) { out.bld = new Float32Array(B); out.transfer.push(out.bld.buffer); }
   // level 0: real buildings (walkable ground floor, roof, contents); far levels instance plain boxes in main.js
   if (B.length && level === 0) {
